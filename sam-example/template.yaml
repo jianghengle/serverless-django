@@ -48,6 +48,77 @@ Resources:
           Projection:
             ProjectionType: "ALL"
 
+  # The permissions the app's Lambda runs with, kept as a managed policy so other roles (the dev box's) can
+  # reference it: when this stack updates the policy, every role it is attached to sees the change.
+  MyAppPolicy:
+    Type: AWS::IAM::ManagedPolicy
+    Properties:
+      ManagedPolicyName: !Sub "${AWS::StackName}-app-policy"
+      PolicyDocument:
+        Statement:
+        - Action:
+            - logs:CreateLogGroup
+            - logs:CreateLogStream
+            - logs:PutLogEvents
+          Effect: Allow
+          Resource: "*"
+        - Action: [
+            "dynamodb:DescribeTable",
+            "dynamodb:GetItem",
+            "dynamodb:PutItem",
+            "dynamodb:Query",
+            "dynamodb:Scan",
+            "dynamodb:UpdateItem",
+            "dynamodb:BatchExecuteStatement",
+            "dynamodb:BatchWriteItem"
+          ]
+          Effect: Allow
+          Resource:
+            - !GetAtt UsersTable.Arn
+            - !Join [ '/',[!GetAtt UsersTable.Arn, index/*]]
+        - Action:
+            - ses:SendEmail
+            - ses:SendRawEmail
+          Effect: Allow
+          Resource: "*"
+        # Claude Sonnet 4.5 via the US cross-region inference profile
+        # (admin_controller.call_bedrock_llm). The profile can route to any
+        # US region, so the foundation-model ARN uses a region wildcard.
+        - Action:
+            - bedrock:InvokeModel
+          Effect: Allow
+          Resource:
+            - !Sub "arn:aws:bedrock:${AWS::Region}:${AWS::AccountId}:inference-profile/us.anthropic.claude-sonnet-4-5-20250929-v1:0"
+            - "arn:aws:bedrock:*::foundation-model/anthropic.claude-sonnet-4-5-20250929-v1:0"
+        # get_dev_box_status: find the dev-box-launcher stack's outputs and see whether the repo was pushed
+        - Action:
+            - cloudformation:DescribeStacks
+          Effect: Allow
+          Resource: !Sub "arn:aws:cloudformation:${AWS::Region}:${AWS::AccountId}:stack/dev-box-launcher/*"
+        - Action:
+            - s3:ListBucket
+          Effect: Allow
+          Resource: !Sub "arn:aws:s3:::sam-git-bucket-${AWS::AccountId}-${AWS::Region}"
+          Condition:
+            StringLike:
+              "s3:prefix": "serverless-django/*"
+        # launch_dev_box: start the launcher's state machine, and check whether an earlier run is still going
+        - Action:
+            - states:StartExecution
+          Effect: Allow
+          Resource: !Sub "arn:aws:states:${AWS::Region}:${AWS::AccountId}:stateMachine:*DevBoxStateMachine*"
+        - Action:
+            - states:DescribeExecution
+            - states:StopExecution
+          Effect: Allow
+          Resource: !Sub "arn:aws:states:${AWS::Region}:${AWS::AccountId}:execution:*DevBoxStateMachine*:*"
+        # terminate_dev_box: run the launcher's teardown function (asynchronously)
+        - Action:
+            - lambda:InvokeFunction
+          Effect: Allow
+          Resource: !Sub "arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:*DevBoxTearDownFunction*"
+        Version: '2012-10-17'
+
   MyAppFunctionRole:
     Type: AWS::IAM::Role
     Properties:
@@ -58,72 +129,8 @@ Resources:
           Principal:
             Service: [lambda.amazonaws.com]
         Version: '2012-10-17'
-      Policies:
-      - PolicyDocument: 
-          Statement:
-          - Action:
-              - logs:CreateLogGroup
-              - logs:CreateLogStream
-              - logs:PutLogEvents
-            Effect: Allow
-            Resource: "*"
-          - Action: [
-              "dynamodb:DescribeTable",
-              "dynamodb:GetItem",
-              "dynamodb:PutItem",
-              "dynamodb:Query",
-              "dynamodb:Scan",
-              "dynamodb:UpdateItem",
-              "dynamodb:BatchExecuteStatement",
-              "dynamodb:BatchWriteItem"
-            ]
-            Effect: Allow
-            Resource:
-              - !GetAtt UsersTable.Arn
-              - !Join [ '/',[!GetAtt UsersTable.Arn, index/*]]
-          - Action:
-              - ses:SendEmail
-              - ses:SendRawEmail
-            Effect: Allow
-            Resource: "*"
-          # Claude Sonnet 4.5 via the US cross-region inference profile
-          # (admin_controller.call_bedrock_llm). The profile can route to any
-          # US region, so the foundation-model ARN uses a region wildcard.
-          - Action:
-              - bedrock:InvokeModel
-            Effect: Allow
-            Resource:
-              - !Sub "arn:aws:bedrock:${AWS::Region}:${AWS::AccountId}:inference-profile/us.anthropic.claude-sonnet-4-5-20250929-v1:0"
-              - "arn:aws:bedrock:*::foundation-model/anthropic.claude-sonnet-4-5-20250929-v1:0"
-          # get_dev_box_status: find the dev-box-launcher stack's outputs and see whether the repo was pushed
-          - Action:
-              - cloudformation:DescribeStacks
-            Effect: Allow
-            Resource: !Sub "arn:aws:cloudformation:${AWS::Region}:${AWS::AccountId}:stack/dev-box-launcher/*"
-          - Action:
-              - s3:ListBucket
-            Effect: Allow
-            Resource: !Sub "arn:aws:s3:::sam-git-bucket-${AWS::AccountId}-${AWS::Region}"
-            Condition:
-              StringLike:
-                "s3:prefix": "serverless-django/*"
-          # launch_dev_box: start the launcher's state machine, and check whether an earlier run is still going
-          - Action:
-              - states:StartExecution
-            Effect: Allow
-            Resource: !Sub "arn:aws:states:${AWS::Region}:${AWS::AccountId}:stateMachine:*DevBoxStateMachine*"
-          - Action:
-              - states:DescribeExecution
-              - states:StopExecution
-            Effect: Allow
-            Resource: !Sub "arn:aws:states:${AWS::Region}:${AWS::AccountId}:execution:*DevBoxStateMachine*:*"
-          # terminate_dev_box: run the launcher's teardown function (asynchronously)
-          - Action:
-              - lambda:InvokeFunction
-            Effect: Allow
-            Resource: !Sub "arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:*DevBoxTearDownFunction*"
-          Version: '2012-10-17'
-        PolicyName: 'MyAppFunctionRolePolicy'
+      ManagedPolicyArns:
+        - !Ref MyAppPolicy
 
   MyAppFunction:
     Type: AWS::Serverless::Function # More info about Function Resource: https://github.com/awslabs/serverless-application-model/blob/master/versions/2016-10-31.md#awsserverlessfunction
@@ -264,6 +271,9 @@ Outputs:
   MyAppFunctionIamRole:
     Description: "Implicit IAM Role created for MyApp function"
     Value: !GetAtt MyAppFunctionRole.Arn
+  MyAppPolicyArn:
+    Description: "Managed policy holding the app's permissions (attached to the dev box roles by the launcher)"
+    Value: !Ref MyAppPolicy
   UsersTable:
     Description: "UsersTable DynamoDB Table ARN"
     Value: !GetAtt UsersTable.Arn

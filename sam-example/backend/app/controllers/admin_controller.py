@@ -11,6 +11,7 @@ from ..my_http import MyError, admin_required
 from ..models.user_model import UserModel
 from ..services import dynamo_service
 
+STACK_NAME = 'sam-example'
 REPO_NAME = 'serverless-django'
 LAUNCHER_NAME = 'dev-box-launcher'
 DEV_BOX_AMI_ID = 'ami-0d36e3b3bcaacca44'
@@ -240,6 +241,8 @@ def get_dev_box_status(req):
     if not user.devBox:
         return data
 
+    data = {**user.devBox, **data}
+
     # The box's address is stored by update_dev_box_info. Only send the token over https.
     url = user.devBox.get('url')
     if not isinstance(url, str) or not url.startswith('https://'):
@@ -380,6 +383,7 @@ def launch_dev_box(req):
         'amiId': DEV_BOX_AMI_ID,
         'token': user.token,
         'repo': REPO_NAME,
+        'stack': STACK_NAME,
         'prodApiServer': api_server,
     }
     try:
@@ -450,6 +454,7 @@ def terminate_dev_box(req):
         'prodApiServer': api_server,
         'instanceId': instance_id,
         'devBoxUrl': dev_box.get('url') or '',
+        'roleArn': dev_box.get('roleArn') or None,   # the box's own IAM role, deleted along with it
     }
     try:
         # InvocationType=Event: queue it and return; the teardown takes minutes (it waits for the instance to stop).

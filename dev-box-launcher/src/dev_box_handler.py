@@ -124,14 +124,125 @@ def _root_volume(ec2, ami_id, size_gb):
              'Ebs': {'VolumeSize': size_gb, 'VolumeType': 'gp3', 'DeleteOnTermination': True}}]
 
 
+_iam_client = None
+_cfn_client = None
+STACK_NAME_RE = re.compile(r'[A-Za-z][A-Za-z0-9-]{0,127}')
+POLICY_ARN_RE = re.compile(r'arn:aws[a-z-]*:iam::[0-9]{12}:policy/[A-Za-z0-9+=,.@_/-]{1,512}')
+ROLE_ARN_RE = re.compile(r'arn:aws[a-z-]*:iam::[0-9]{12}:role/[A-Za-z0-9+=,.@_/-]{1,512}')
+EC2_TRUST_POLICY = json.dumps({
+    'Version': '2012-10-17',
+    'Statement': [{'Effect': 'Allow', 'Principal': {'Service': 'ec2.amazonaws.com'}, 'Action': 'sts:AssumeRole'}],
+})
+MAX_INLINE_POLICY_CHARS = 10240  # IAM's limit for all inline policies of one role (whitespace not counted)
+
+
+def _iam():
+    global _iam_client
+    if _iam_client is None:
+        _iam_client = boto3.client('iam')
+    return _iam_client
+
+
+def _cfn():
+    global _cfn_client
+    if _cfn_client is None:
+        _cfn_client = boto3.client('cloudformation')
+    return _cfn_client
+
+
+def _get_app_policy_arn(stack_name):
+    """The MyAppPolicyArn output of the app stack: a managed policy holding the app's permissions."""
+    try:
+        stacks = _cfn().describe_stacks(StackName=stack_name)['Stacks']
+    except ClientError as e:
+        raise RuntimeError(f'Cannot read stack {stack_name}: {_error_code(e)}') from None
+    for output in stacks[0].get('Outputs', []):
+        if output['OutputKey'] == 'MyAppPolicyArn':
+            if not POLICY_ARN_RE.fullmatch(output['OutputValue']):
+                raise RuntimeError(f'Stack {stack_name} has an unexpected MyAppPolicyArn: {output["OutputValue"]}')
+            return output['OutputValue']
+    raise RuntimeError(f'Stack {stack_name} has no MyAppPolicyArn output; deploy the latest app template first')
+
+
+def _read_role_policies(iam, role_name):
+    """(inline policies {name: document}, managed policy ARNs) attached to a role."""
+    inline = {}
+    for page in iam.get_paginator('list_role_policies').paginate(RoleName=role_name):
+        for policy_name in page['PolicyNames']:
+            inline[policy_name] = iam.get_role_policy(RoleName=role_name, PolicyName=policy_name)['PolicyDocument']
+    managed = []
+    for page in iam.get_paginator('list_attached_role_policies').paginate(RoleName=role_name):
+        managed += [p['PolicyArn'] for p in page['AttachedPolicies']]
+    return inline, managed
+
+
+def _ensure_instance_profile_with_combined_role(role_name, tags, source_roles, extra_managed_policy_arns=()):
+    """Create (or update, on a retry) a role with a copy of the policies of every role in source_roles, plus
+    the given managed policies attached by reference, and an instance profile with the same name containing it.
+    source_roles is {label: role name}. A managed policy attached by reference follows later changes to the
+    policy; the copied policies do not. Returns (role ARN, instance profile name)."""
+    iam = _iam()
+    inline, managed = {}, []
+    for label, source in source_roles.items():
+        source_inline, source_managed = _read_role_policies(iam, source)
+        for policy_name, document in source_inline.items():
+            inline[f'{label}-{policy_name}'[:128]] = document   # the label keeps names from clashing
+        managed += [arn for arn in source_managed if arn not in managed]
+    managed += [arn for arn in extra_managed_policy_arns if arn not in managed]
+
+    total = sum(len(json.dumps(doc, separators=(',', ':'))) for doc in inline.values())
+    if total > MAX_INLINE_POLICY_CHARS:
+        raise RuntimeError(f'The combined inline policies are {total} characters; IAM allows {MAX_INLINE_POLICY_CHARS}')
+
+    try:
+        role_arn = iam.create_role(RoleName=role_name, AssumeRolePolicyDocument=EC2_TRUST_POLICY, Tags=tags,
+                                   Description='Dev box: combined permissions of the dev box role and the app role'
+                                   )['Role']['Arn']
+    except ClientError as e:
+        if _error_code(e) != 'EntityAlreadyExists':
+            raise
+        role_arn = iam.get_role(RoleName=role_name)['Role']['Arn']   # a retry
+    for policy_name, document in inline.items():
+        iam.put_role_policy(RoleName=role_name, PolicyName=policy_name, PolicyDocument=json.dumps(document))
+    for policy_arn in managed:
+        iam.attach_role_policy(RoleName=role_name, PolicyArn=policy_arn)
+
+    try:
+        iam.create_instance_profile(InstanceProfileName=role_name, Tags=tags)
+    except ClientError as e:
+        if _error_code(e) != 'EntityAlreadyExists':
+            raise
+    profile = iam.get_instance_profile(InstanceProfileName=role_name)['InstanceProfile']
+    if not any(r['RoleName'] == role_name for r in profile.get('Roles', [])):
+        iam.add_role_to_instance_profile(InstanceProfileName=role_name, RoleName=role_name)
+    return role_arn, role_name
+
+
+def _run_instances_when_profile_ready(ec2, **kwargs):
+    """New IAM roles and profiles take a few seconds to become usable by EC2, so retry while it says they are not."""
+    for attempt in range(18):
+        try:
+            return ec2.run_instances(**kwargs)
+        except ClientError as e:
+            message = e.response.get('Error', {}).get('Message', '').lower()
+            about_profile = 'instance profile' in message or 'iaminstanceprofile' in message
+            if _error_code(e) != 'InvalidParameterValue' or not about_profile or attempt == 17:
+                raise
+            time.sleep(5)
+
+
 def handle_ec2_creation(event, context):
     """Launch the dev box instance.
 
     Input:  {"allocationId": "eipalloc-...", "amiId": "ami-...", "prodApiServer": "https://...",
-             "name": "<box name>" (optional)}
-            (the output of handle_ip_allocation plus prodApiServer; extra fields are passed through)
-    Output: the input plus {"instanceId", "securityGroupId"}. The instance is still starting; the user-data
-            script attaches the Elastic IP, then configures Caddy and the dev-box files.
+             "stack": "<app stack name>", "name": "<box name>" (optional)}
+            (the output of handle_ip_allocation plus the rest; extra fields are passed through)
+    Output: the input plus {"instanceId", "securityGroupId", "roleArn", "instanceProfileName"}. The instance is
+            still starting; the user-data script attaches the Elastic IP, then configures Caddy and the files.
+
+    The instance runs with a new role dev-box-<allocationId>: a copy of the dev box role's policies
+    (DEV_BOX_ROLE_NAME) plus the app stack's managed policy (its MyAppPolicyArn output) attached by reference,
+    so later updates to that policy reach running boxes.
 
     Safe to retry: the instance uses the allocation id as its idempotency token, and the security group
     is looked up by name before it is created.
@@ -140,6 +251,7 @@ def handle_ec2_creation(event, context):
     allocation_id = event.get('allocationId')
     ami_id = event.get('amiId')
     prod_api_server = event.get('prodApiServer')
+    stack_name = event.get('stack')
     name = event.get('name')
     if not isinstance(allocation_id, str) or not ALLOCATION_ID_RE.fullmatch(allocation_id):
         raise ValueError('allocationId must look like eipalloc-0123456789abcdef0')
@@ -147,21 +259,28 @@ def handle_ec2_creation(event, context):
         raise ValueError('amiId must look like ami-0123456789abcdef0')
     if not isinstance(prod_api_server, str) or not API_SERVER_RE.fullmatch(prod_api_server):
         raise ValueError('prodApiServer must be an https:// URL')
+    if not isinstance(stack_name, str) or not STACK_NAME_RE.fullmatch(stack_name):
+        raise ValueError('stack must be the name of the app CloudFormation stack')
     if name is not None and not (isinstance(name, str) and re.fullmatch(r'[A-Za-z0-9._-]{1,64}', name)):
         raise ValueError('name must be 1-64 characters of letters, digits, ".", "_" or "-"')
 
     instance_type = os.environ['INSTANCE_TYPE']
     volume_gb = int(os.environ['VOLUME_SIZE_GB'])
-    instance_profile = os.environ['INSTANCE_PROFILE_NAME']
+    dev_box_role = os.environ['DEV_BOX_ROLE_NAME']
 
     tags = [{'Key': 'Name', 'Value': f'dev-box-{name}' if name else f'dev-box-{allocation_id}'}]
     if name:
         tags.append({'Key': 'DevBox', 'Value': name})
 
     user_data = _render_user_data(allocation_id, prod_api_server)
+    app_policy_arn = _get_app_policy_arn(stack_name)
+    role_arn, instance_profile = _ensure_instance_profile_with_combined_role(
+        f'dev-box-{allocation_id}', tags, {'DevBoxRole': dev_box_role}, [app_policy_arn])
+
     ec2 = _ec2()
     security_group_id = _ensure_security_group(ec2, _default_vpc_id(ec2), allocation_id, tags)
-    resp = ec2.run_instances(
+    resp = _run_instances_when_profile_ready(
+        ec2,
         ImageId=ami_id,
         InstanceType=instance_type,
         MinCount=1, MaxCount=1,
@@ -174,7 +293,8 @@ def handle_ec2_creation(event, context):
         ClientToken=allocation_id,
         TagSpecifications=[{'ResourceType': rt, 'Tags': tags} for rt in ('instance', 'volume')],
     )
-    return {**event, 'instanceId': resp['Instances'][0]['InstanceId'], 'securityGroupId': security_group_id}
+    return {**event, 'instanceId': resp['Instances'][0]['InstanceId'], 'securityGroupId': security_group_id,
+            'roleArn': role_arn, 'instanceProfileName': instance_profile}
 
 
 HOSTNAME_RE = re.compile(r'[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?')
@@ -184,7 +304,7 @@ REQUEST_TIMEOUT = 10
 def handle_check_ec2(event, context):
     """Check whether the new dev box is serving, and if so report it to the prod API.
 
-    Input:  {"hostname", "token", "repo", "prodApiServer", "instanceId"}
+    Input:  {"hostname", "token", "repo", "prodApiServer", "instanceId", "roleArn" (optional)}
     Output: True once the box answered 200 and the prod API was updated, otherwise False
             (the Step Function calls this repeatedly until it returns True).
     """
@@ -194,8 +314,11 @@ def handle_check_ec2(event, context):
     repo = event.get('repo')
     prod_api_server = event.get('prodApiServer')
     instance_id = event.get('instanceId')
+    role_arn = event.get('roleArn')
     if not isinstance(hostname, str) or not HOSTNAME_RE.fullmatch(hostname):
         raise ValueError('hostname must be a plain host name')
+    if role_arn is not None and not (isinstance(role_arn, str) and ROLE_ARN_RE.fullmatch(role_arn)):
+        raise ValueError('roleArn must be an IAM role ARN')
     if not isinstance(token, str) or not token or not isinstance(repo, str) or not repo:
         raise ValueError('token and repo are required')
     if not isinstance(prod_api_server, str) or not API_SERVER_RE.fullmatch(prod_api_server):
@@ -216,7 +339,8 @@ def handle_check_ec2(event, context):
     try:
         resp = requests.post(
             f'{prod_api_server.rstrip("/")}/Prod/api/admin/update-dev-box-info',
-            json={'status': 'Setting up', 'url': url, 'instanceId': instance_id},
+            json={'status': 'Setting up', 'url': url, 'instanceId': instance_id,
+                  **({'roleArn': role_arn} if role_arn else {})},
             headers={'Authorization': token},
             timeout=REQUEST_TIMEOUT)
     except requests.RequestException:
@@ -318,11 +442,12 @@ def _error_code(e):
 
 
 def handle_dev_box_tear_down(event, context):
-    """Tear down a dev box: mark it Terminating, terminate the instance, delete its security group,
-    and release its Elastic IP.
+    """Tear down a dev box: mark it Terminating, terminate the instance, delete its security group and
+    its IAM role and instance profile, and release its Elastic IP.
 
-    Input:  {"token", "prodApiServer", "instanceId", "devBoxUrl"}
-    Output: {"instanceId", "securityGroupsDeleted": [...], "addressesReleased": [...]}
+    Input:  {"token", "prodApiServer", "instanceId", "devBoxUrl", "roleArn" (optional)}
+    Output: {"instanceId", "securityGroupsDeleted": [...], "roleDeleted": "<role name>" | null,
+             "addressesReleased": [...]}
     Finally posts {status: "Terminated", instanceId: null, url: null} to the prod API.
 
     Only resources this launcher created (Name tag starting "dev-box-") are touched, so a wrong id cannot
@@ -333,6 +458,7 @@ def handle_dev_box_tear_down(event, context):
     prod_api_server = event.get('prodApiServer')
     instance_id = event.get('instanceId')
     dev_box_url = event.get('devBoxUrl')
+    role_arn = event.get('roleArn')
     if not isinstance(token, str) or not token:
         raise ValueError('token is required')
     if not isinstance(prod_api_server, str) or not API_SERVER_RE.fullmatch(prod_api_server):
@@ -341,6 +467,13 @@ def handle_dev_box_tear_down(event, context):
         raise ValueError('instanceId must look like i-0123456789abcdef0')
     if not isinstance(dev_box_url, str):
         raise ValueError('devBoxUrl is required')
+    role_name = None
+    if role_arn:
+        if not isinstance(role_arn, str) or not ROLE_ARN_RE.fullmatch(role_arn):
+            raise ValueError('roleArn must be an IAM role ARN')
+        role_name = role_arn.split('/')[-1]
+        if not role_name.startswith(OWNED_NAME_PREFIX):   # checked now, before anything is destroyed
+            raise ValueError(f'roleArn is not a dev box role (its name must start with {OWNED_NAME_PREFIX})')
 
     # 1. Tell the prod API first. If this is rejected (for example the token is not an admin's),
     #    stop before anything is destroyed.
@@ -415,7 +548,10 @@ def handle_dev_box_tear_down(event, context):
                     raise
                 time.sleep(5)
 
-    # 5. Release the Elastic IP(s). The address is free once the terminated instance has let go of it.
+    # 5. Delete the box's IAM role and instance profile. The instance is gone, so nothing uses them any more.
+    deleted_role = _delete_box_role(role_name) if role_name else None
+
+    # 6. Release the Elastic IP(s). The address is free once the terminated instance has let go of it.
     released = []
     for allocation_id, public_ip in allocations.items():
         for attempt in range(12):
@@ -431,10 +567,42 @@ def handle_dev_box_tear_down(event, context):
                     raise
                 time.sleep(5)
 
-    # 6. Everything is gone: clear the box's details in the prod API.
-    _update_dev_box_info(prod_api_server, token, {'status': 'Terminated', 'instanceId': None, 'url': None})
+    # 7. Everything is gone: clear the box's details in the prod API.
+    _update_dev_box_info(prod_api_server, token,
+                         {'status': 'Terminated', 'instanceId': None, 'url': None, 'roleArn': None})
 
-    return {'instanceId': instance_id, 'securityGroupsDeleted': deleted_groups, 'addressesReleased': released}
+    return {'instanceId': instance_id, 'securityGroupsDeleted': deleted_groups, 'roleDeleted': deleted_role,
+            'addressesReleased': released}
+
+
+def _delete_box_role(role_name):
+    """Delete a dev box role and its same-named instance profile. Returns the role name, or None if it was already gone."""
+    iam = _iam()
+    try:
+        role = iam.get_role(RoleName=role_name)['Role']
+    except ClientError as e:
+        if _error_code(e) == 'NoSuchEntity':
+            return None
+        raise
+    if not _is_ours(role.get('Tags')):
+        raise RuntimeError(f'{role_name} was not created by the dev box launcher; refusing to delete it')
+
+    try:   # the profile first: a role cannot be deleted while it is in a profile
+        profile = iam.get_instance_profile(InstanceProfileName=role_name)['InstanceProfile']
+        for member in profile.get('Roles', []):
+            iam.remove_role_from_instance_profile(InstanceProfileName=role_name, RoleName=member['RoleName'])
+        iam.delete_instance_profile(InstanceProfileName=role_name)
+    except ClientError as e:
+        if _error_code(e) != 'NoSuchEntity':
+            raise
+    for page in iam.get_paginator('list_role_policies').paginate(RoleName=role_name):
+        for policy_name in page['PolicyNames']:
+            iam.delete_role_policy(RoleName=role_name, PolicyName=policy_name)
+    for page in iam.get_paginator('list_attached_role_policies').paginate(RoleName=role_name):
+        for policy in page['AttachedPolicies']:
+            iam.detach_role_policy(RoleName=role_name, PolicyArn=policy['PolicyArn'])
+    iam.delete_role(RoleName=role_name)
+    return role_name
 
 
 def _update_dev_box_info(prod_api_server, token, payload):

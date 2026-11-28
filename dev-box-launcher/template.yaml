@@ -263,6 +263,17 @@ Resources:
               - iam:UntagRole
               - iam:ListRoleTags
             Resource: !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:role/${DeployStackPrefix}*
+          - Sid: IamManagedPoliciesForDeployedStacks
+            Effect: Allow
+            Action:
+              - iam:CreatePolicy
+              - iam:DeletePolicy
+              - iam:GetPolicy
+              - iam:GetPolicyVersion
+              - iam:ListPolicyVersions
+              - iam:CreatePolicyVersion
+              - iam:DeletePolicyVersion
+            Resource: !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:policy/${DeployStackPrefix}*
           - Sid: PassDeployedRolesToLambda
             Effect: Allow
             Action: iam:PassRole
@@ -270,12 +281,6 @@ Resources:
             Condition:
               StringEquals:
                 iam:PassedToService: lambda.amazonaws.com
-
-  DevBoxInstanceProfile:
-    Type: AWS::IAM::InstanceProfile
-    Properties:
-      Roles:
-        - !Ref DevBoxRole
 
   DevBoxEc2CreationFunctionRole:
     Type: AWS::IAM::Role
@@ -328,10 +333,49 @@ Resources:
             Condition:
               StringEquals:
                 ec2:CreateAction: [RunInstances, CreateSecurityGroup]
-          # only the dev box instance role may be handed to a new instance
+          # Each box gets its own role (dev-box-<allocation id>) holding the permissions of DevBoxRole and the
+          # app's Lambda role. Reading those two roles needs read access to roles in general.
+          - Sid: ReadAppStackOutputs
+            Effect: Allow
+            Action: cloudformation:DescribeStacks
+            Resource: !Sub arn:${AWS::Partition}:cloudformation:${AWS::Region}:${AWS::AccountId}:stack/*/*
+          - Sid: ReadDevBoxRole
+            Effect: Allow
+            Action:
+              - iam:GetRole
+              - iam:ListRolePolicies
+              - iam:GetRolePolicy
+              - iam:ListAttachedRolePolicies
+            Resource: !GetAtt DevBoxRole.Arn
+          # NOTE: this lets the function give a dev-box-* role any permission it chooses (the code only copies
+          # DevBoxRole and attaches the app policy). A permissions boundary on these roles would cap that.
+          - Sid: CreateBoxRoles
+            Effect: Allow
+            Action:
+              - iam:CreateRole
+              - iam:TagRole
+              - iam:PutRolePolicy
+            Resource: !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:role/dev-box-*
+          - Effect: Allow
+            Action: iam:AttachRolePolicy
+            Resource: !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:role/dev-box-*
+            Condition:
+              ArnLike:
+                iam:PolicyARN:
+                  - !Sub arn:${AWS::Partition}:iam::aws:policy/AmazonSSMManagedInstanceCore
+                  # the app stack's managed policy: its name is <stack name>-app-policy
+                  - !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:policy/${DeployStackPrefix}*
+          - Sid: CreateBoxInstanceProfiles
+            Effect: Allow
+            Action:
+              - iam:CreateInstanceProfile
+              - iam:TagInstanceProfile
+              - iam:AddRoleToInstanceProfile
+              - iam:GetInstanceProfile
+            Resource: !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:instance-profile/dev-box-*
           - Effect: Allow
             Action: iam:PassRole
-            Resource: !GetAtt DevBoxRole.Arn
+            Resource: !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:role/dev-box-*
             Condition:
               StringEquals:
                 iam:PassedToService: ec2.amazonaws.com
@@ -344,13 +388,13 @@ Resources:
       Runtime: python3.14
       Architectures:
         - arm64
-      Timeout: 120
+      Timeout: 180   # waiting for a new IAM role to become usable by EC2 can take up to a minute
       Role: !GetAtt DevBoxEc2CreationFunctionRole.Arn
       Environment:
         Variables:
           INSTANCE_TYPE: !Ref InstanceType
           VOLUME_SIZE_GB: !Ref VolumeSizeGb
-          INSTANCE_PROFILE_NAME: !Ref DevBoxInstanceProfile
+          DEV_BOX_ROLE_NAME: !Ref DevBoxRole
 
   DevBoxEc2CheckFunctionRole:
     Type: AWS::IAM::Role
@@ -447,6 +491,22 @@ Resources:
             Condition:
               StringLike:
                 aws:ResourceTag/Name: dev-box-*
+          # The per-box role and instance profile that handle_ec2_creation made (always named dev-box-*).
+          - Effect: Allow
+            Action:
+              - iam:GetRole
+              - iam:ListRolePolicies
+              - iam:DeleteRolePolicy
+              - iam:ListAttachedRolePolicies
+              - iam:DetachRolePolicy
+              - iam:DeleteRole
+            Resource: !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:role/dev-box-*
+          - Effect: Allow
+            Action:
+              - iam:GetInstanceProfile
+              - iam:RemoveRoleFromInstanceProfile
+              - iam:DeleteInstanceProfile
+            Resource: !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:instance-profile/dev-box-*
 
   DevBoxTearDownFunction:
     Type: AWS::Serverless::Function
@@ -482,7 +542,7 @@ Resources:
               - !GetAtt DevBoxEc2CheckFunction.Arn
               - !GetAtt DevBoxSetupFunction.Arn
 
-  # Input: {"name", "amiId", "token", "repo", "prodApiServer"}
+  # Input: {"name", "amiId", "token", "repo", "stack", "prodApiServer"}
   # Output: {"status": "Ready", "url", "instanceId"}
   # The token travels through the execution history, so limit who may read executions of this machine.
   DevBoxStateMachine:
@@ -532,10 +592,12 @@ Resources:
                 allocationId.$: $.ip.allocationId
                 amiId.$: $.amiId
                 prodApiServer.$: $.prodApiServer
+                stack.$: $.stack
                 name.$: $.name
             ResultSelector:
               instanceId.$: $.Payload.instanceId
               securityGroupId.$: $.Payload.securityGroupId
+              roleArn.$: $.Payload.roleArn
             ResultPath: $.ec2
             Retry:
               - ErrorEquals: [Lambda.ServiceException, Lambda.AWSLambdaException, Lambda.SdkClientException, Lambda.TooManyRequestsException]
@@ -565,6 +627,7 @@ Resources:
                 repo.$: $.repo
                 prodApiServer.$: $.prodApiServer
                 instanceId.$: $.ec2.instanceId
+                roleArn.$: $.ec2.roleArn
             ResultSelector:
               ready.$: $.Payload
             ResultPath: $.check
@@ -645,7 +708,7 @@ Outputs:
     Description: Sets up the dev box, waits for its services, and marks it Ready
     Value: !GetAtt DevBoxSetupFunction.Arn
   DevBoxStateMachineArn:
-    Description: Start an execution with {name, amiId, token, repo, prodApiServer}
+    Description: Start an execution with {name, amiId, token, repo, stack, prodApiServer}
     Value: !Ref DevBoxStateMachine
   DevBoxTearDownFunctionArn:
     Description: Terminates a dev box and releases its resources
