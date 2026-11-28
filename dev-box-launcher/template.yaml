@@ -11,36 +11,60 @@ Globals:
     Timeout: 600
 
 Parameters:
-  AmiId:
-    Type: String
-    Default: ami-0129277b072e7efb8
-  KeyName:
-    Type: String
-    Default: ClawEC2
   InstanceType:
     Type: String
     Default: t4g.small
   VolumeSizeGb:
     Type: Number
     Default: 30
-  # Who may connect to port 22. TEMPORARY: open to the whole internet while experimenting.
-  # Tighten to your own address (e.g. 203.0.113.7/32) or remove the rule when done.
-  SshCidr:
+  # What the dev box may `sam deploy`. The box's role only reaches stacks, IAM roles, Lambda functions, S3
+  # buckets and DynamoDB tables whose names start with this prefix (lowercase, because S3 bucket names are
+  # lowercase). DynamoDB table names are case-sensitive, so the tables must start with it in lowercase too.
+  DeployStackPrefix:
     Type: String
-    Default: 0.0.0.0/0
-    AllowedPattern: '^([0-9]{1,3}\.){3}[0-9]{1,3}/([0-9]|[12][0-9]|3[0-2])$'
-    ConstraintDescription: Must be an IPv4 CIDR such as 203.0.113.7/32
-  InstanceRoleArn:
-    Type: String
-    Default: arn:aws:iam::932651416286:role/My-EC2-Admin-Role
-  # RunInstances takes an instance profile, not a role. For a role created in the console the
-  # profile normally has the same name; check with:
-  #   aws iam list-instance-profiles-for-role --role-name My-EC2-Admin-Role
-  InstanceProfileName:
-    Type: String
-    Default: My-EC2-Admin-Role
+    Default: sam-example
+    AllowedPattern: '^[a-z][a-z0-9-]{2,30}$'
 
 Resources:
+
+  # ---------- Git remote for the dev box repos (git-remote-s3: git clone s3://<bucket>/<repo>) ----------
+  GitBucket:
+    Type: AWS::S3::Bucket
+    # The repositories live here, so deleting the stack must not delete them.
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      BucketName: !Sub sam-git-bucket-${AWS::AccountId}-${AWS::Region}
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      OwnershipControls:
+        Rules:
+          - ObjectOwnership: BucketOwnerEnforced
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+
+  GitBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref GitBucket
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: DenyInsecureTransport
+            Effect: Deny
+            Principal: "*"
+            Action: s3:*
+            Resource:
+              - !GetAtt GitBucket.Arn
+              - !Sub ${GitBucket.Arn}/*
+            Condition:
+              Bool:
+                aws:SecureTransport: 'false'
 
   DevBoxIpAllocationFunctionRole:
     Type: AWS::IAM::Role
@@ -84,6 +108,175 @@ Resources:
       Timeout: 30
       Role: !GetAtt DevBoxIpAllocationFunctionRole.Arn
 
+  # ---------- The role the dev box EC2 instance runs with ----------
+  DevBoxRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+        - Action: ['sts:AssumeRole']
+          Effect: Allow
+          Principal:
+            Service: [ec2.amazonaws.com]
+      ManagedPolicyArns:
+        # Session Manager shell access
+        - !Sub arn:${AWS::Partition}:iam::aws:policy/AmazonSSMManagedInstanceCore
+      Policies:
+      # Start-up: what user-data.sh and the dev box services need.
+      - PolicyName: DevBoxInitialization
+        PolicyDocument:
+          Version: '2012-10-17'
+          Statement:
+          - Sid: AttachElasticIp
+            Effect: Allow
+            Action: ec2:DescribeAddresses
+            Resource: "*"
+          - Effect: Allow
+            Action: ec2:AssociateAddress
+            Resource:
+              - !Sub arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:elastic-ip/*
+              - !Sub arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:instance/*
+              - !Sub arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:network-interface/*
+          - Sid: CodingAgentBedrock
+            Effect: Allow
+            Action:
+              - bedrock:InvokeModel
+              - bedrock:InvokeModelWithResponseStream
+            Resource:
+              - !Sub arn:${AWS::Partition}:bedrock:*:${AWS::AccountId}:inference-profile/*
+              - !Sub arn:${AWS::Partition}:bedrock:*::foundation-model/anthropic.*
+          - Sid: GitBucket
+            Effect: Allow
+            Action: s3:ListBucket
+            Resource: !GetAtt GitBucket.Arn
+          - Effect: Allow
+            Action:
+              - s3:GetObject
+              - s3:PutObject
+              - s3:DeleteObject   # git-remote-s3 removes superseded bundles when it pushes
+            Resource: !Sub ${GitBucket.Arn}/*
+      # `sam build && sam deploy` of the sam-example stack: CloudFormation, SAM's artifact bucket, and the
+      # services that stack uses. CloudFormation creates the resources with these same permissions.
+      - PolicyName: DevBoxSamDeployCore
+        PolicyDocument:
+          Version: '2012-10-17'
+          Statement:
+          - Sid: CloudFormation
+            Effect: Allow
+            Action:
+              - cloudformation:CreateChangeSet
+              - cloudformation:DescribeChangeSet
+              - cloudformation:ExecuteChangeSet
+              - cloudformation:DeleteChangeSet
+              - cloudformation:DescribeStacks
+              - cloudformation:DescribeStackEvents
+              - cloudformation:DescribeStackResources
+              - cloudformation:ListStackResources
+              - cloudformation:GetTemplate
+              - cloudformation:GetTemplateSummary
+              - cloudformation:DeleteStack
+            Resource:
+              - !Sub arn:${AWS::Partition}:cloudformation:${AWS::Region}:${AWS::AccountId}:stack/${DeployStackPrefix}*/*
+              - !Sub arn:${AWS::Partition}:cloudformation:${AWS::Region}:${AWS::AccountId}:stack/aws-sam-cli-managed-default/*
+          - Sid: SamTransform
+            Effect: Allow
+            Action: cloudformation:CreateChangeSet
+            Resource: !Sub arn:${AWS::Partition}:cloudformation:${AWS::Region}:aws:transform/Serverless-2016-10-31
+          - Sid: SamArtifactBucket
+            Effect: Allow
+            Action:
+              - s3:GetBucketLocation
+              - s3:ListBucket
+              - s3:GetBucketVersioning
+              - s3:GetEncryptionConfiguration
+            Resource: !Sub arn:${AWS::Partition}:s3:::aws-sam-cli-managed-default-*
+          - Effect: Allow
+            Action:
+              - s3:GetObject
+              - s3:PutObject
+              - s3:AbortMultipartUpload
+              - s3:ListMultipartUploadParts
+            Resource: !Sub arn:${AWS::Partition}:s3:::aws-sam-cli-managed-default-*/*
+          - Sid: AppBuckets
+            Effect: Allow
+            Action: s3:*
+            Resource:
+              - !Sub arn:${AWS::Partition}:s3:::${DeployStackPrefix}*
+              - !Sub arn:${AWS::Partition}:s3:::${DeployStackPrefix}*/*
+      - PolicyName: DevBoxSamDeployServices
+        PolicyDocument:
+          Version: '2012-10-17'
+          Statement:
+          - Sid: Lambda
+            Effect: Allow
+            Action: lambda:*
+            Resource: !Sub arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${DeployStackPrefix}*
+          - Sid: ApiGateway
+            Effect: Allow
+            Action: apigateway:*
+            Resource:
+              - !Sub arn:${AWS::Partition}:apigateway:${AWS::Region}::/restapis
+              - !Sub arn:${AWS::Partition}:apigateway:${AWS::Region}::/restapis/*
+              - !Sub arn:${AWS::Partition}:apigateway:${AWS::Region}::/tags/*
+              - !Sub arn:${AWS::Partition}:apigateway:${AWS::Region}::/account
+          - Sid: CloudFront
+            Effect: Allow
+            Action: cloudfront:*
+            Resource: "*"   # creating distributions, functions and access controls cannot be limited by resource
+          - Sid: DynamoDbTableManagement
+            Effect: Allow
+            Action:
+              - dynamodb:CreateTable
+              - dynamodb:DeleteTable
+              - dynamodb:DescribeTable
+              - dynamodb:UpdateTable
+              - dynamodb:DescribeContinuousBackups
+              - dynamodb:UpdateContinuousBackups
+              - dynamodb:DescribeTimeToLive
+              - dynamodb:UpdateTimeToLive
+              - dynamodb:TagResource
+              - dynamodb:UntagResource
+              - dynamodb:ListTagsOfResource
+            Resource:
+              - !Sub arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${DeployStackPrefix}*
+              - !Sub arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${DeployStackPrefix}*/index/*
+          # NOTE: letting this role create roles and give them policies is the one broad grant here: a role it
+          # creates can hold any permission. It is limited to roles whose names start with the deploy prefix,
+          # and PassRole is limited to Lambda. Add a permissions boundary to tighten it further.
+          - Sid: IamRolesForDeployedStacks
+            Effect: Allow
+            Action:
+              - iam:CreateRole
+              - iam:DeleteRole
+              - iam:GetRole
+              - iam:UpdateRole
+              - iam:UpdateAssumeRolePolicy
+              - iam:PutRolePolicy
+              - iam:DeleteRolePolicy
+              - iam:GetRolePolicy
+              - iam:ListRolePolicies
+              - iam:AttachRolePolicy
+              - iam:DetachRolePolicy
+              - iam:ListAttachedRolePolicies
+              - iam:TagRole
+              - iam:UntagRole
+              - iam:ListRoleTags
+            Resource: !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:role/${DeployStackPrefix}*
+          - Sid: PassDeployedRolesToLambda
+            Effect: Allow
+            Action: iam:PassRole
+            Resource: !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:role/${DeployStackPrefix}*
+            Condition:
+              StringEquals:
+                iam:PassedToService: lambda.amazonaws.com
+
+  DevBoxInstanceProfile:
+    Type: AWS::IAM::InstanceProfile
+    Properties:
+      Roles:
+        - !Ref DevBoxRole
+
   DevBoxEc2CreationFunctionRole:
     Type: AWS::IAM::Role
     Properties:
@@ -122,8 +315,9 @@ Resources:
               - !Sub arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:network-interface/*
               - !Sub arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:security-group/*
               - !Sub arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:subnet/*
-              - !Sub arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:key-pair/${KeyName}
-              - !Sub arn:${AWS::Partition}:ec2:${AWS::Region}::image/${AmiId}
+              # Any AMI: the image id is chosen per execution. (Any image the caller can launch; no owner filter,
+              # so another account's public AMI works too.)
+              - !Sub arn:${AWS::Partition}:ec2:${AWS::Region}::image/*
           # tags may only be applied as part of creating the resource
           - Effect: Allow
             Action: ec2:CreateTags
@@ -137,7 +331,7 @@ Resources:
           # only the dev box instance role may be handed to a new instance
           - Effect: Allow
             Action: iam:PassRole
-            Resource: !Ref InstanceRoleArn
+            Resource: !GetAtt DevBoxRole.Arn
             Condition:
               StringEquals:
                 iam:PassedToService: ec2.amazonaws.com
@@ -154,12 +348,9 @@ Resources:
       Role: !GetAtt DevBoxEc2CreationFunctionRole.Arn
       Environment:
         Variables:
-          AMI_ID: !Ref AmiId
-          KEY_NAME: !Ref KeyName
           INSTANCE_TYPE: !Ref InstanceType
           VOLUME_SIZE_GB: !Ref VolumeSizeGb
-          INSTANCE_PROFILE_NAME: !Ref InstanceProfileName
-          SSH_CIDR: !Ref SshCidr
+          INSTANCE_PROFILE_NAME: !Ref DevBoxInstanceProfile
 
   DevBoxEc2CheckFunctionRole:
     Type: AWS::IAM::Role
@@ -210,6 +401,9 @@ Resources:
         - arm64
       Timeout: 900   # the Lambda maximum: setup clones the repo and sam build runs before the backend is up
       Role: !GetAtt DevBoxSetupFunctionRole.Arn
+      Environment:
+        Variables:
+          GIT_BUCKET: !Ref GitBucket
 
   DevBoxTearDownFunctionRole:
     Type: AWS::IAM::Role
@@ -288,7 +482,7 @@ Resources:
               - !GetAtt DevBoxEc2CheckFunction.Arn
               - !GetAtt DevBoxSetupFunction.Arn
 
-  # Input: {"name", "token", "repo", "gitBucket", "prodApiServer"}
+  # Input: {"name", "amiId", "token", "repo", "prodApiServer"}
   # Output: {"status": "Ready", "url", "instanceId"}
   # The token travels through the execution history, so limit who may read executions of this machine.
   DevBoxStateMachine:
@@ -336,6 +530,7 @@ Resources:
               FunctionName: ${Ec2CreationFunctionArn}
               Payload:
                 allocationId.$: $.ip.allocationId
+                amiId.$: $.amiId
                 prodApiServer.$: $.prodApiServer
                 name.$: $.name
             ResultSelector:
@@ -406,7 +601,6 @@ Resources:
                 hostname.$: $.ip.hostname
                 token.$: $.token
                 repo.$: $.repo
-                gitBucket.$: $.gitBucket
                 prodApiServer.$: $.prodApiServer
             ResultSelector:
               status.$: $.Payload.status
@@ -451,8 +645,17 @@ Outputs:
     Description: Sets up the dev box, waits for its services, and marks it Ready
     Value: !GetAtt DevBoxSetupFunction.Arn
   DevBoxStateMachineArn:
-    Description: Start an execution with {name, token, repo, gitBucket, prodApiServer}
+    Description: Start an execution with {name, amiId, token, repo, prodApiServer}
     Value: !Ref DevBoxStateMachine
   DevBoxTearDownFunctionArn:
     Description: Terminates a dev box and releases its resources
     Value: !GetAtt DevBoxTearDownFunction.Arn
+  DevBoxRoleArn:
+    Description: Role the dev box EC2 instances run with
+    Value: !GetAtt DevBoxRole.Arn
+  GitBucketName:
+    Description: Git bucket for dev box repos (the setup function reads it from its GIT_BUCKET variable)
+    Value: !Ref GitBucket
+  GitBucketArn:
+    Description: ARN of the git bucket
+    Value: !GetAtt GitBucket.Arn

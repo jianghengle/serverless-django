@@ -14,7 +14,7 @@ Resources:
   UsersTable:
     Type: AWS::DynamoDB::Table
     Properties:
-      TableName: "SamExampleUsers"
+      TableName: "sam-example-users"
       BillingMode: PAY_PER_REQUEST
       AttributeDefinitions:
         -
@@ -95,6 +95,33 @@ Resources:
             Resource:
               - !Sub "arn:aws:bedrock:${AWS::Region}:${AWS::AccountId}:inference-profile/us.anthropic.claude-sonnet-4-5-20250929-v1:0"
               - "arn:aws:bedrock:*::foundation-model/anthropic.claude-sonnet-4-5-20250929-v1:0"
+          # get_dev_box_status: find the dev-box-launcher stack's outputs and see whether the repo was pushed
+          - Action:
+              - cloudformation:DescribeStacks
+            Effect: Allow
+            Resource: !Sub "arn:aws:cloudformation:${AWS::Region}:${AWS::AccountId}:stack/dev-box-launcher/*"
+          - Action:
+              - s3:ListBucket
+            Effect: Allow
+            Resource: !Sub "arn:aws:s3:::sam-git-bucket-${AWS::AccountId}-${AWS::Region}"
+            Condition:
+              StringLike:
+                "s3:prefix": "serverless-django/*"
+          # launch_dev_box: start the launcher's state machine, and check whether an earlier run is still going
+          - Action:
+              - states:StartExecution
+            Effect: Allow
+            Resource: !Sub "arn:aws:states:${AWS::Region}:${AWS::AccountId}:stateMachine:*DevBoxStateMachine*"
+          - Action:
+              - states:DescribeExecution
+              - states:StopExecution
+            Effect: Allow
+            Resource: !Sub "arn:aws:states:${AWS::Region}:${AWS::AccountId}:execution:*DevBoxStateMachine*:*"
+          # terminate_dev_box: run the launcher's teardown function (asynchronously)
+          - Action:
+              - lambda:InvokeFunction
+            Effect: Allow
+            Resource: !Sub "arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:*DevBoxTearDownFunction*"
           Version: '2012-10-17'
         PolicyName: 'MyAppFunctionRolePolicy'
 

@@ -1,4 +1,3 @@
-import ipaddress
 import json
 import os
 import re
@@ -57,6 +56,7 @@ def _ip_result(allocation_id, public_ip):
 
 USER_DATA_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'user-data.sh')
 ALLOCATION_ID_RE = re.compile(r'eipalloc-[0-9a-f]{8,17}')
+AMI_ID_RE = re.compile(r'ami-[0-9a-f]{8,17}')
 # Both values are written into a shell script as double-quoted strings, so accept only plain URL characters.
 API_SERVER_RE = re.compile(r'https://[A-Za-z0-9.-]+(:[0-9]{1,5})?(/[A-Za-z0-9._~/-]*)?')
 
@@ -79,8 +79,8 @@ def _default_vpc_id(ec2):
     return vpcs[0]['VpcId']
 
 
-def _ensure_security_group(ec2, vpc_id, allocation_id, tags, ssh_cidr):
-    """Security group: 80 and 443 from anywhere, 22 only from ssh_cidr. Reuses the group on a retry."""
+def _ensure_security_group(ec2, vpc_id, allocation_id, tags):
+    """Security group: inbound 80 and 443 only (no SSH; use SSM Session Manager). Reuses the group on a retry."""
     group_name = f'dev-box-{allocation_id}'
     groups = ec2.describe_security_groups(Filters=[
         {'Name': 'group-name', 'Values': [group_name]},
@@ -90,12 +90,11 @@ def _ensure_security_group(ec2, vpc_id, allocation_id, tags, ssh_cidr):
         group_id = groups[0]['GroupId']
     else:
         group_id = ec2.create_security_group(
-            GroupName=group_name, Description='Dev box: HTTP, HTTPS and SSH', VpcId=vpc_id,
+            GroupName=group_name, Description='Dev box: HTTP and HTTPS', VpcId=vpc_id,
             TagSpecifications=[{'ResourceType': 'security-group', 'Tags': tags}])['GroupId']
     rules = [
         (80, '0.0.0.0/0', 'HTTP (certificate issuance, redirect)'),
         (443, '0.0.0.0/0', 'HTTPS'),
-        (22, ssh_cidr, 'SSH'),
     ]
     for port, cidr, label in rules:
         try:
@@ -106,17 +105,6 @@ def _ensure_security_group(ec2, vpc_id, allocation_id, tags, ssh_cidr):
             if e.response['Error']['Code'] != 'InvalidPermission.Duplicate':
                 raise
     return group_id
-
-
-def _validate_ssh_cidr(value):
-    """An IPv4 CIDR such as 203.0.113.7/32. Returns it normalized."""
-    try:
-        network = ipaddress.ip_network(value, strict=True)
-    except (ValueError, TypeError):
-        raise ValueError('SSH_CIDR must be an IPv4 CIDR such as 203.0.113.7/32') from None
-    if network.version != 4:
-        raise ValueError('SSH_CIDR must be an IPv4 CIDR')
-    return str(network)
 
 
 def _root_volume(ec2, ami_id, size_gb):
@@ -139,7 +127,8 @@ def _root_volume(ec2, ami_id, size_gb):
 def handle_ec2_creation(event, context):
     """Launch the dev box instance.
 
-    Input:  {"allocationId": "eipalloc-...", "prodApiServer": "https://...", "name": "<box name>" (optional)}
+    Input:  {"allocationId": "eipalloc-...", "amiId": "ami-...", "prodApiServer": "https://...",
+             "name": "<box name>" (optional)}
             (the output of handle_ip_allocation plus prodApiServer; extra fields are passed through)
     Output: the input plus {"instanceId", "securityGroupId"}. The instance is still starting; the user-data
             script attaches the Elastic IP, then configures Caddy and the dev-box files.
@@ -149,21 +138,21 @@ def handle_ec2_creation(event, context):
     """
     event = event or {}
     allocation_id = event.get('allocationId')
+    ami_id = event.get('amiId')
     prod_api_server = event.get('prodApiServer')
     name = event.get('name')
     if not isinstance(allocation_id, str) or not ALLOCATION_ID_RE.fullmatch(allocation_id):
         raise ValueError('allocationId must look like eipalloc-0123456789abcdef0')
+    if not isinstance(ami_id, str) or not AMI_ID_RE.fullmatch(ami_id):
+        raise ValueError('amiId must look like ami-0123456789abcdef0')
     if not isinstance(prod_api_server, str) or not API_SERVER_RE.fullmatch(prod_api_server):
         raise ValueError('prodApiServer must be an https:// URL')
     if name is not None and not (isinstance(name, str) and re.fullmatch(r'[A-Za-z0-9._-]{1,64}', name)):
         raise ValueError('name must be 1-64 characters of letters, digits, ".", "_" or "-"')
 
-    ami_id = os.environ['AMI_ID']
-    key_name = os.environ['KEY_NAME']
     instance_type = os.environ['INSTANCE_TYPE']
     volume_gb = int(os.environ['VOLUME_SIZE_GB'])
     instance_profile = os.environ['INSTANCE_PROFILE_NAME']
-    ssh_cidr = _validate_ssh_cidr(os.environ.get('SSH_CIDR'))
 
     tags = [{'Key': 'Name', 'Value': f'dev-box-{name}' if name else f'dev-box-{allocation_id}'}]
     if name:
@@ -171,11 +160,10 @@ def handle_ec2_creation(event, context):
 
     user_data = _render_user_data(allocation_id, prod_api_server)
     ec2 = _ec2()
-    security_group_id = _ensure_security_group(ec2, _default_vpc_id(ec2), allocation_id, tags, ssh_cidr)
+    security_group_id = _ensure_security_group(ec2, _default_vpc_id(ec2), allocation_id, tags)
     resp = ec2.run_instances(
         ImageId=ami_id,
         InstanceType=instance_type,
-        KeyName=key_name,
         MinCount=1, MaxCount=1,
         SecurityGroupIds=[security_group_id],
         IamInstanceProfile={'Name': instance_profile},
@@ -245,7 +233,8 @@ SAFETY_MARGIN_SECONDS = 30       # stop waiting this long before the Lambda time
 def handle_dev_box_setup(event, context):
     """Set up the dev box (clone the repo, start the services), wait for it, then mark it Ready.
 
-    Input:  {"hostname", "token", "repo", "gitBucket", "prodApiServer"}
+    Input:  {"hostname", "token", "repo", "prodApiServer"}
+            (the git bucket comes from the GIT_BUCKET environment variable, set by the template)
     Output: {"status": "Ready", "url": "https://<hostname>"}
     Raises if setup fails, a service fails or is missing, the wait runs out of time, or the final
     update is rejected, so the Step Function can retry or catch. It is safe to run again: the box's
@@ -255,13 +244,15 @@ def handle_dev_box_setup(event, context):
     hostname = event.get('hostname')
     token = event.get('token')
     repo = event.get('repo')
-    git_bucket = event.get('gitBucket')
+    git_bucket = os.environ.get('GIT_BUCKET')
     prod_api_server = event.get('prodApiServer')
     if not isinstance(hostname, str) or not HOSTNAME_RE.fullmatch(hostname):
         raise ValueError('hostname must be a plain host name')
-    for field, value in (('token', token), ('repo', repo), ('gitBucket', git_bucket)):
+    for field, value in (('token', token), ('repo', repo)):
         if not isinstance(value, str) or not value:
             raise ValueError(f'{field} is required')
+    if not git_bucket:
+        raise RuntimeError('GIT_BUCKET is not configured on this function')
     if not isinstance(prod_api_server, str) or not API_SERVER_RE.fullmatch(prod_api_server):
         raise ValueError('prodApiServer must be an https:// URL')
 

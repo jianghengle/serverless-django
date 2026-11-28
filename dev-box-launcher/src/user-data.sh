@@ -41,6 +41,12 @@ EOF
 chown ec2-user:ec2-user /home/ec2-user/.config/dev-box.env
 chmod 600 /home/ec2-user/.config/dev-box.env
 
+# ---- git identity for commits made on the box (the coding agent's Commit & Deploy) ----
+# Written to the file directly, so it does not depend on which HOME this script runs with.
+git config --file /home/ec2-user/.gitconfig user.name "dev-box"
+git config --file /home/ec2-user/.gitconfig user.email "dev-box@example.invalid"
+chown ec2-user:ec2-user /home/ec2-user/.gitconfig
+
 # ---- Caddy: new Caddyfile, drop the old certificate state, (re)start ----
 cat > /etc/caddy/Caddyfile <<EOF
 $HOST {
