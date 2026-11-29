@@ -227,6 +227,7 @@ def get_dev_box_status(req):
     data = {
         'devBoxStateMachine': None,
         'gitBucketName': None,
+        'repo': REPO_NAME,
         'gitRemoteReady': False,
     }
     launcher_outputs = get_launcher_outputs(LAUNCHER_NAME)

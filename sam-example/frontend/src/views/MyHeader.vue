@@ -38,10 +38,10 @@
                 <router-link :to="'/admin/ai-agent'" class="navbar-item">
                   <span>AI Agent</span>
                 </router-link>
-                <router-link :to="'/admin/dev-box'" class="navbar-item">
+                <router-link :to="'/admin/dev-box'" class="navbar-item" v-if="!isDev">
                   <span>Dev Box</span>
                 </router-link>
-                <a class="navbar-item" @click="toggleAiCoding">
+                <a class="navbar-item" @click="toggleAiCoding" v-if="isDev">
                   <span>AI Coding</span>
                 </a>
               </div>
@@ -92,6 +92,9 @@ export default {
     },
     server () {
       return this.$store.state.config.server
+    },
+    isDev () {
+      return this.$store.state.config.isDev
     },
   },
   methods: {

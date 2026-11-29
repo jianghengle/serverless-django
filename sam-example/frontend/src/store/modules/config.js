@@ -2,6 +2,7 @@ const dev = process.env.NODE_ENV == 'development'
 
 // initial state
 export const state = {
+  isDev: dev,
   server: import.meta.env.VITE_API_SERVER || (dev ? 'http://localhost:3000' : '/Prod'),
   adminPrefix: '/api/admin/',
   aiCoding: localStorage.getItem('aiCoding') == 'true',

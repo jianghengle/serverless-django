@@ -111,6 +111,14 @@
                   <span class="tag is-medium" :class="{'is-success': devBoxStatus.backendService == 'active'}">{{ devBoxStatus.backendService }}</span>
                 </div>
               </div>
+
+              <div class="field" v-if="devBoxStatus.gitRemoteReady">
+                <label class="label">S3 repo</label>
+                <div class="control">
+                  <input class="input is-static" readonly type="text" :value="'s3://' + devBoxStatus.gitBucketName + '/' + devBoxStatus.repo">
+                </div>
+                <p class="help is-info">Use <a href="https://github.com/awslabs/git-remote-s3" target="_blank">git-remote-s3</a> to pull or clone</p>
+              </div>
             </div>
           </div>
 
@@ -173,7 +181,7 @@ export default {
       return true
     },
     canTerminateDevBox () {
-      return this.devBoxStatus.status && this.devBoxStatus.status == 'Ready'
+      return this.devBoxStatus.status && this.devBoxStatus.status == 'Ready' && !this.terminating
     },
   },
   methods: {
