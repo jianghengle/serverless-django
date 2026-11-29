@@ -32,11 +32,11 @@
             <article class="message is-danger" v-if="devBoxStatus.devBoxStateMachine && devBoxStatus.gitBucketName && !devBoxStatus.gitRemoteReady">
               <div class="message-body">
                 <strong>Your Git repo has NOT been push to<em>S3 remote</em> yet</strong> <br>
-                <span>Please run
+                <span>Please run your git-push-s3.py like this
                   <a href="https://github.com/jianghengle/serverless-django/blob/main/sam-example/git-push-s3.py" target="_blank">
-                    <em>git-push-s3.py</em>
+                    <em>one</em>
                   </a>
-                  <span> locally to push your repo to S3 before you can launch your dev box.</span>
+                  <span> in your repo to push it to S3 before you can launch your dev box.</span>
                 </span>
               </div>
             </article>
@@ -56,7 +56,7 @@
               <div class="field">
                 <label class="label">Status</label>
                 <div class="control">
-                  <span class="tag is-medium" :class="{'is-success': devBoxStatus.status == 'Ready'}">
+                  <span class="tag is-medium is-light" :class="{'is-success': devBoxStatus.status == 'Ready'}">
                     <span v-if="!checking">{{ devBoxStatus.status }}</span>
                     <span class="icon is-medium is-size-6" v-if="launching || terminating">
                       <i class="fas fa-spinner fa-pulse"></i>
@@ -94,21 +94,21 @@
               <div class="field" v-if="devBoxStatus.status == 'Ready'">
                 <label class="label">Coding agent service</label>
                 <div class="control">
-                  <span class="tag is-medium" :class="{'is-success': devBoxStatus.codingAgentService == 'active'}">{{ devBoxStatus.codingAgentService }}</span>
+                  <span class="tag is-medium is-light" :class="{'is-success': devBoxStatus.codingAgentService == 'active'}">{{ devBoxStatus.codingAgentService }}</span>
                 </div>
               </div>
 
               <div class="field" v-if="devBoxStatus.status == 'Ready'">
                 <label class="label">Frontend service</label>
                 <div class="control">
-                  <span class="tag is-medium" :class="{'is-success': devBoxStatus.frontendService == 'active'}">{{ devBoxStatus.frontendService }}</span>
+                  <span class="tag is-medium is-light" :class="{'is-success': devBoxStatus.frontendService == 'active'}">{{ devBoxStatus.frontendService }}</span>
                 </div>
               </div>
 
               <div class="field" v-if="devBoxStatus.status == 'Ready'">
                 <label class="label">Backend service</label>
                 <div class="control">
-                  <span class="tag is-medium" :class="{'is-success': devBoxStatus.backendService == 'active'}">{{ devBoxStatus.backendService }}</span>
+                  <span class="tag is-medium is-light" :class="{'is-success': devBoxStatus.backendService == 'active'}">{{ devBoxStatus.backendService }}</span>
                 </div>
               </div>
 

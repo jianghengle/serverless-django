@@ -1,2 +1,2 @@
 # serverless-django
-serverless-django template
+serverless-django project

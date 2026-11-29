@@ -304,8 +304,7 @@ def get_launcher_outputs(launcher_name):
 def is_git_remote_ready(git_bucket, repo):
     """True once the repo has been pushed to the git bucket.
 
-    git-remote-s3 stores each branch as <repo>/<ref>/<sha>.bundle (for example
-    serverless-django/refs/heads/main/<sha>.bundle), so a bundle under refs/heads/ means a push has finished.
+    git-remote-s3 stores each branch as <repo>/<ref>/<sha>.bundle, so a bundle under refs/heads/ means a push has finished.
     """
     try:
         resp = _get_s3_client().list_objects_v2(Bucket=git_bucket, Prefix=repo + '/refs/heads/', MaxKeys=1000)
