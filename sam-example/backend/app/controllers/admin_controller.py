@@ -16,9 +16,7 @@ REPO_NAME = 'serverless-django'
 LAUNCHER_NAME = 'dev-box-launcher'
 DEV_BOX_AMI_ID = 'ami-0d36e3b3bcaacca44'
 
-# Claude Sonnet 4.5 via the US cross-region inference profile. Override with
-# the BEDROCK_MODEL_ID env var (e.g. to switch models) without a code change.
-BEDROCK_MODEL_ID = os.environ.get('BEDROCK_MODEL_ID', 'us.anthropic.claude-sonnet-4-5-20250929-v1:0')
+BEDROCK_MODEL_ID = os.environ.get('BEDROCK_MODEL_ID', 'us.anthropic.claude-sonnet-4-6')
 BEDROCK_REGION = os.environ.get('BEDROCK_REGION') or os.environ.get('AWS_REGION') or 'us-west-2'
 BEDROCK_MAX_TOKENS = 4096
 

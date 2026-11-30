@@ -17,7 +17,7 @@
           <h1 class="title is-5">Dev Box</h1>
 
           <div>
-            <article class="message is-danger" v-if="!devBoxStatus.devBoxStateMachine">
+            <article class="message is-danger mb-6" v-if="!devBoxStatus.devBoxStateMachine">
               <div class="message-body">
                 <strong>No <em>dev-box-launcher</em> stack in the same region of your AWS account</strong> <br>
                 <span>Check out and deploy
@@ -29,7 +29,7 @@
               </div>
             </article>
 
-            <article class="message is-danger" v-if="devBoxStatus.devBoxStateMachine && devBoxStatus.gitBucketName && !devBoxStatus.gitRemoteReady">
+            <article class="message is-danger mb-6" v-if="devBoxStatus.devBoxStateMachine && devBoxStatus.gitBucketName && !devBoxStatus.gitRemoteReady">
               <div class="message-body">
                 <strong>Your Git repo has NOT been push to<em>S3 remote</em> yet</strong> <br>
                 <span>Please run your git-push-s3.py like this
@@ -65,7 +65,7 @@
                 </div>
               </div>
 
-              <div class="field" v-if="devBoxStatus.url">
+              <div class="field" v-if="devBoxStatus.url && devBoxStatus.status == 'Ready'">
                 <label class="label">Url</label>
                 <div class="control">
                   <a class="button is-ghost" :href="devBoxStatus.url" target="_blank">
@@ -193,6 +193,7 @@ export default {
       }, err => {
         this.error = err.body
         this.waiting = false
+        this.$router.push('/')
       })
     },
     launchDevBox () {

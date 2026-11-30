@@ -88,8 +88,8 @@ Resources:
             - bedrock:InvokeModel
           Effect: Allow
           Resource:
-            - !Sub "arn:aws:bedrock:${AWS::Region}:${AWS::AccountId}:inference-profile/us.anthropic.claude-sonnet-4-5-20250929-v1:0"
-            - "arn:aws:bedrock:*::foundation-model/anthropic.claude-sonnet-4-5-20250929-v1:0"
+            - !Sub "arn:aws:bedrock:${AWS::Region}:${AWS::AccountId}:inference-profile/*"
+            - "arn:aws:bedrock:*::foundation-model/anthropic.*"
         # get_dev_box_status: find the dev-box-launcher stack's outputs and see whether the repo was pushed
         - Action:
             - cloudformation:DescribeStacks

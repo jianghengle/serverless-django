@@ -22,7 +22,7 @@ Parameters:
   # lowercase). DynamoDB table names are case-sensitive, so the tables must start with it in lowercase too.
   DeployStackPrefix:
     Type: String
-    Default: sam-example
+    Default: sam-
     AllowedPattern: '^[a-z][a-z0-9-]{2,30}$'
 
 Resources:
@@ -353,6 +353,7 @@ Resources:
             Effect: Allow
             Action:
               - iam:CreateRole
+              - iam:GetRole        # a retry finds the role a failed attempt already created
               - iam:TagRole
               - iam:PutRolePolicy
             Resource: !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:role/dev-box-*
