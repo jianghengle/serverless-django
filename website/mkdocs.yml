@@ -1,0 +1,29 @@
+site_name: Serverless Django
+theme:
+  name: material
+  features:
+    - navigation.sections
+    - navigation.top
+    - search.suggest
+
+nav:
+  - Home: index.md
+  - Get started:
+      - Install: get-started/install.md
+      - Quickstart: get-started/quickstart.md
+      - Run locally: get-started/local-run.md
+      - Dev box: get-started/dev-box.md
+      - Trouble shooting: get-started/trouble-shooting.md
+  - Guides:
+      - Serverless architecture: guides/serverless-architecture.md
+      - Router and controller: guides/router-controller.md
+      - Data model: guides/data-model.md
+      - Admin page: guides/admin-page.md
+      - API invoker: guides/api-invoker.md
+      - Admin AI agent: guides/admin-ai-agent.md
+      - Dev box AI agent: guides/dev-box-ai-agent.md
+
+markdown_extensions:
+  - admonition
+  - pymdownx.highlight
+  - pymdownx.superfences
