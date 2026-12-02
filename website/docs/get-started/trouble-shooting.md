@@ -21,7 +21,7 @@ Where each one gets its region:
 aws configure set region us-west-2
 ```
 
-If you use another region (`us-east-1` is also supported), pass `--region us-east-1` to `git-push-s3.py` and to the AWS CLI commands you run, and make sure the launcher is deployed there too.
+If you use another region (`us-east-1` or `us-east-2` is also supported), pass `--region us-east-1` to `git-push-s3.py` and to the AWS CLI commands you run, and make sure the launcher is deployed there too.
 
 ## Duplicate resource names
 
@@ -40,3 +40,17 @@ If a deployment fails because a resource already exists or conflicts, find the l
 aws s3 ls s3://sam-git-bucket-<account id>-<region> --recursive --summarize
 aws s3 rb s3://sam-git-bucket-<account id>-<region> --force
 ```
+
+## Bedrock AccessDeniedException
+When using AI agent for the first time, you may get:
+```
+Error: Bedrock AccessDeniedException: Your account is currently being verified. Verification normally takes less than 2 hours. Until your account is verified, you may not have access to this operation. If you are still receiving this message after more than 2 hours, please let us know by writing to aws-verification@amazon.com. We appreciate your patience.
+```
+or
+```
+Error: Bedrock ResourceNotFoundException: Model use case details have not been submitted for this account. Fill out the Anthropic use case details form before using the model. If you have already filled out the form, try again in 15 minutes.
+```
+
+In this case, you can log in your AWS console and go to the Bedrock page; and then find Claude Sonnet 4.6 model and open it where you should be asked to fill in a form; after finish the form, you can go to its playgroud and chat there. If the chat works there, your AI agent should be working in your web app. Please note that:
+- after filling in the form, you might need to wait for up to 15 minutes to access the model
+- if you cannot find the form in new AWS UI, you can try the old AWS UI.

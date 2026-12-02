@@ -16,7 +16,7 @@ cd ../sam-myapp
 
 - The app is named `sam-<app name>`, so the command above creates `../sam-myapp`.
 - The app name uses lowercase letters, digits and single hyphens, and starts with a letter.
-- The region is `us-west-2` (the default) or `us-east-1`.
+- The region is `us-west-2` (the default) or `us-east-1` or `us-east-2`.
 - Run `./create-app.py` with no arguments to be asked for the name and region instead.
 
 ## Build and deploy

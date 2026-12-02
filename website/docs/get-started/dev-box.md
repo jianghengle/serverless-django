@@ -4,7 +4,7 @@ You can launch a EC2 and use built-in AI agent to develop your web app right in 
 
 ## Dev box launcher
 
-A dev box is created by a separate CloudFormation stack, `dev-box-launcher`, which must be deployed once in each region where you use dev boxes (`us-west-2` or `us-east-1`). If it isn't deployed in your app's region yet (the Dev Box page tells you when it is missing), deploy it:
+A dev box is created by a separate CloudFormation stack, `dev-box-launcher`, which must be deployed once in each region where you use dev boxes (`us-west-2` or `us-east-1` or `us-east-2`). If it isn't deployed in your app's region yet (the Dev Box page tells you when it is missing), deploy it:
 
 ```bash
 cd serverless-django/dev-box-launcher

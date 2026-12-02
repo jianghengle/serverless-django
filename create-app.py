@@ -7,9 +7,9 @@ A few places that name the app or its region are then changed, so the copy deplo
 
 Inputs, from the command line or asked interactively:
   <app name>  lowercase letters, digits and single hyphens, starting with a letter. The app is sam-<app name>.
-  <region>    us-west-2 (default) or us-east-1.
+  <region>    us-west-2 (default) or us-east-1 or us-east-2.
 
-Usage: ./create-app.py [app-name] [--region us-west-2|us-east-1]
+Usage: ./create-app.py [app-name] [--region us-west-2|us-east-1|us-east-2]
 """
 import argparse
 import re
@@ -24,6 +24,7 @@ DEFAULT_REGION = 'us-west-2'
 DEV_BOX_AMI_IDS = {
     'us-west-2': 'ami-0d36e3b3bcaacca44',
     'us-east-1': 'ami-0409adfd73411a8e7',
+    'us-east-2': 'ami-0a274e19a7c1eef9d',
 }
 APP_NAME_RE = re.compile(r'^[a-z][a-z0-9]*(-[a-z0-9]+)*$')
 MAX_APP_NAME_LENGTH = 24  # keeps generated names (S3 buckets, IAM roles) inside their length limits
