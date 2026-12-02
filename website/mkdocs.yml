@@ -1,10 +1,37 @@
 site_name: Serverless Django
 theme:
   name: material
+  custom_dir: overrides
+  palette:
+    - media: "(prefers-color-scheme: light)"
+      scheme: default
+      primary: custom
+      accent: teal
+      toggle:
+        icon: material/brightness-7
+        name: Switch to dark mode
+    - media: "(prefers-color-scheme: dark)"
+      scheme: slate
+      primary: custom
+      accent: teal
+      toggle:
+        icon: material/brightness-4
+        name: Switch to light mode
+  font:
+    text: Inter
+    code: JetBrains Mono
   features:
+    - content.code.copy
+    - navigation.instant
+    - navigation.tracking
     - navigation.sections
+    - navigation.tabs
+    - navigation.tabs.sticky
     - navigation.top
+    - navigation.path
+    - search.highlight
     - search.suggest
+    - toc.follow
 
 nav:
   - Home: index.md
@@ -27,3 +54,7 @@ markdown_extensions:
   - admonition
   - pymdownx.highlight
   - pymdownx.superfences
+
+extra_css:
+  - https://fonts.googleapis.com/css2?family=Nunito:wght@800&display=swap
+  - stylesheets/extra.css
