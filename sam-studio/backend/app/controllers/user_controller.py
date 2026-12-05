@@ -1,5 +1,6 @@
 from ..my_http import MyError, user_required
 from ..models.user_model import UserModel
+from ..models.subscription_model import SubscriptionModel
 from ..services import ses_service
 
 def send_login_link(req):
@@ -8,6 +9,7 @@ def send_login_link(req):
     if not email:
         raise MyError('email is required', 400)
     user = UserModel.get_by_email(email)
+    first = user == None
     if user:
         if user.token_expired():
             user.update_token()
@@ -15,8 +17,10 @@ def send_login_link(req):
             user.update_token_used_at()
     else:
         user = UserModel.create_by_email(email)
+        SubscriptionModel.make_free_subscription(user)
     send_login_email(user, origin)
-    return {'ok': True}
+    return {'ok': True, 'first': first}
+
 
 def send_login_email(user, origin):
     login_link = origin + '?token=' + user.token

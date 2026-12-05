@@ -6,6 +6,12 @@ from dateutil.relativedelta import relativedelta
 
 SUB_STATUSES = ['Not started', 'Active']
 
+def add_days_time(start_time, days):
+    date = datetime.fromtimestamp(start_time)
+    new_date = date + relativedelta(days=days)
+    end_time = int(new_date.timestamp())
+    return end_time
+
 def add_months_time(start_time, months):
     date = datetime.fromtimestamp(start_time)
     new_date = date + relativedelta(months=months)
@@ -54,5 +60,19 @@ class SubscriptionModel(Model):
             'userId': user_id,
             'name': 'New',
             'status': 'Not started',
+        }
+        return cls.create(data)
+
+    @classmethod
+    def make_free_subscription(cls, user):
+        start_time = int(time.time())
+        end_time = add_days_time(start_time, 7)
+        data = {
+            'userId': user.id,
+            'name': '7-day Free Trial',
+            'status': 'Active',
+            'appId': None,
+            'startTime': start_time,
+            'endTime': end_time,
         }
         return cls.create(data)

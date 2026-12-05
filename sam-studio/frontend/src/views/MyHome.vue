@@ -28,7 +28,8 @@
       </div>
 
       <div v-if="sent" class="notification is-success is-light">
-        The login link has been sent to your email. Please login from there.
+        <span>The login link has been sent to your email. Please login from there.</span>
+        <span v-if="first"><br/>Your 7-day free trial has been added to your account and started.</span>
       </div>
     </section>
 
@@ -132,67 +133,64 @@
                               <div class="control static-field-value">
                                 <input class="input is-static" type="text" :value="sub.periodLabel" readonly />
                               </div>
-                            </div>
-                          </div>
-                        </div>
-
-                        <div class="field is-horizontal" v-if="sub.status == 'Active' && !sub.instanceId && !subInstanceMap[sub.id]">
-                          <div class="field-label is-normal">
-                            <label class="label">EC2</label>
-                          </div>
-                          <div class="field-body">
-                            <div class="field is-narrow">
-                              <div class="control">
-                                <button class="button is-link" :class="{'is-loading': launching}" @click="launchEc2(sub)">
-                                  Launch EC2
-                                </button>
-                              </div>
-                            </div>
-                          </div>
-                        </div>
-
-                        <hr v-if="subInstanceMap[sub.id]" />
-
-                        <div class="field is-horizontal" v-if="subInstanceMap[sub.id]">
-                          <div class="field-label is-normal">
-                            <label class="label">EC2</label>
-                          </div>
-                          <div class="field-body">
-                            <div class="field is-narrow">
-                              <div class="control">
-                                <span class="tag is-medium status-tag" :class="{'is-success': subInstanceMap[sub.id].status == 'Active'}" v-if="!refreshing">
-                                  {{ subInstanceMap[sub.id].status }}
-                                </span>
-                                <span class="icon status-spinner" v-else>
-                                  <i class="fas fa-spinner fa-pulse"></i>
-                                </span>
-                              </div>
-                              <p class="help is-info" v-if="subInstanceMap[sub.id].status != 'Active'">
-                                It might take up to 10 minutes to launch EC2 ...
+                              <p class="help is-info period-help">
+                                <span>Open <a @click="openSubscription(sub)">subscription</a> to extend the period.</span>
                               </p>
                             </div>
                           </div>
                         </div>
 
-                        <div class="field is-horizontal" v-if="subInstanceMap[sub.id] && subInstanceMap[sub.id].status == 'Active'">
+                        <div class="field is-horizontal" v-if="sub.status == 'Active' && !sub.appId && !subAppMap[sub.id]">
                           <div class="field-label is-normal">
-                            <label class="label claw-label">Claw</label>
+                            <label class="label">App</label>
                           </div>
                           <div class="field-body">
                             <div class="field is-narrow">
                               <div class="control">
-                                <a class="button is-ghost claw-url" target="_blank" :href="'https://' + subInstanceMap[sub.id].domain + ':' + subInstanceMap[sub.id].clawPort + '/?token=' + subInstanceMap[sub.id].clawToken">
-                                  <span>Secure Claw URL</span>
+                                <button class="button is-link" :class="{'is-loading': launching}" @click="launchApp(sub)">
+                                  Launch App
+                                </button>
+                              </div>
+                            </div>
+                          </div>
+                        </div>
+
+                        <hr v-if="subAppMap[sub.id]" />
+
+                        <div class="field is-horizontal" v-if="subAppMap[sub.id]">
+                          <div class="field-label is-normal">
+                            <label class="label">App</label>
+                          </div>
+                          <div class="field-body">
+                            <div class="field is-narrow">
+                              <div class="control">
+                                <span class="tag is-medium status-tag" :class="{'is-success': subAppMap[sub.id].status == 'Active'}" v-if="!refreshing">
+                                  {{ subAppMap[sub.id].status }}
+                                </span>
+                                <span class="icon status-spinner" v-else>
+                                  <i class="fas fa-spinner fa-pulse"></i>
+                                </span>
+                              </div>
+                              <p class="help is-info" v-if="subAppMap[sub.id].status != 'Active'">
+                                It might take up to 5 minutes to launch your app ...
+                              </p>
+                            </div>
+                          </div>
+                        </div>
+
+                        <div class="field is-horizontal" v-if="subAppMap[sub.id] && subAppMap[sub.id].status == 'Active'">
+                          <div class="field-label is-normal">
+                            <label class="label claw-label">App</label>
+                          </div>
+                          <div class="field-body">
+                            <div class="field is-narrow">
+                              <div class="control">
+                                <a class="button is-ghost claw-url" target="_blank" :href="subAppMap[sub.id].url">
+                                  <span>Secure App URL</span>
                                   <span class="icon is-small">
                                     <i class="fas fa-external-link-alt"></i>
                                   </span>
                                 </a>
-                                <button class="button ml-3" @click="openKeyModal(sub)">
-                                  <span class="icon is-small">
-                                    <i class="fas fa-key"></i>
-                                  </span>
-                                  <span>API Key</span>
-                                </button>
                               </div>
                             </div>
                           </div>
@@ -241,9 +239,13 @@ export default {
       loginEmail: '',
       sending: false,
       sent: false,
+      first: false,
       subscriptions: null,
       creating: false,
-      subInstanceMap: {},
+      subAppMap: {},
+      launching: false,
+      interval: null,
+      refreshing: false,
     }
   },
   computed: {
@@ -269,6 +271,7 @@ export default {
       }
       this.sending = true
       this.$http.post(this.server + '/api/user/send-login-link', message).then(resp => {
+        this.first = resp.body.first
         this.sent = true
       }).catch(err => {
         this.error = err.body
@@ -296,8 +299,8 @@ export default {
         var endDate = new Date(sub.endTime * 1000)
         sub.periodLabel = startDate.toLocaleDateString('en-US') + ' ~ ' + endDate.toLocaleDateString('en-US')
       }
-      if (data.instanceId === undefined) {
-        sub.instanceId = null
+      if (!data.appId) {
+        sub.appId = null
       }
       return sub
     },
@@ -336,6 +339,41 @@ export default {
         this.$router.push('/subscription/' + sub.id)
       }
     },
+    launchApp (sub) {
+      var message = {subscriptionId: sub.id}
+      this.launching = true
+      this.$http.post(this.server + '/api/subscription/create-subscription-instance', message).then(resp => {
+        this.subMapMap[sub.id] = resp.body
+        sub.appId = resp.body.id
+        this.refreshApp(sub.id)
+        this.launching = false
+      }).catch(err => {
+        this.error = err.body
+        this.launching = false
+      })
+    },
+    refreshInstance (subId) {
+      if (this.interval) {
+        return
+      }
+      this.interval = setInterval(() => {
+        var app = this.subMappMap[subId]
+        if (app.status == 'Active') {
+          clearInterval(this.interval)
+        }
+        this.getSubscriptionApp(subId)
+      }, 5000);
+    },
+    getSubscriptionApp (subId) {
+      this.refreshing = true
+      this.$http.get(this.server + '/api/subscription/get-sub-app/' + subId).then(resp => {
+        this.subAppMap[subId] = resp.body
+        this.refreshing = false
+      }).catch(err => {
+        this.error = err.body
+        this.refreshing = false
+      })
+    },
   },
   mounted () {
     this.$nextTick(() => {
@@ -343,16 +381,16 @@ export default {
         this.waiting = true
         this.$http.get(this.server + '/api/subscription/get-user-subscriptions').then(resp => {
           var subscriptions = resp.body.map(this.makeSubscription)
-          var subInstanceMap = {}
+          var subAppMap = {}
           for (var sub of subscriptions) {
-            subInstanceMap[sub.id] = null
+            subAppMap[sub.id] = null
           }
-          this.subInstanceMap = subInstanceMap
+          this.subAppMap = subAppMap
           this.subscriptions = subscriptions
           for (var sub of subscriptions) {
             if (sub.instanceId) {
               let subId = sub.id
-              this.getSubscriptionInstance(subId)
+              this.getSubscriptionApp(subId)
             }
           }
         }).catch(err => {
@@ -370,5 +408,8 @@ export default {
 </script>
 
 <style scoped>
-
+.period-help {
+  position: relative;
+  top: -10px;
+}
 </style>

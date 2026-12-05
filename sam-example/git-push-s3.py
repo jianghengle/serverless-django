@@ -1,17 +1,20 @@
 #!/usr/bin/env python3
 """Push this project to the dev box git bucket (an S3 git remote).
 
-1. Looks up the GitBucketName output of the dev-box-launcher CloudFormation stack.
+1. Finds the git bucket: the name you pass with --git-bucket-name, or else the GitBucketName output of
+   the dev-box-launcher CloudFormation stack (so the launcher must be deployed in that case).
 2. If this script lives in a git repo, uses that repo (its root folder name is the repo name).
    Otherwise it creates a repo in this folder (branch `main`, first commit "init repo").
 3. Adds (or updates) a remote called `s3` pointing at s3://<git-bucket>/<repo-name> and pushes.
 
 The dev box clones from that same URL (git clone s3://<git-bucket>/<repo-name>).
 
-Needs: git, the AWS CLI with credentials for the account the launcher is deployed in, and
-git-remote-s3 (pip install git-remote-s3).
+Needs: git, git-remote-s3 (pip install git-remote-s3) and AWS credentials with access to the bucket.
+The AWS CLI is only needed when the bucket name is looked up from the launcher stack.
 
-Usage: ./git-push-s3.py [--stack-name NAME] [--region REGION] [--profile PROFILE] [--yes]
+Usage: ./git-push-s3.py [--git-bucket-name NAME] [--stack-name NAME] [--region REGION]
+                        [--profile PROFILE] [--yes]
+  --stack-name and --region are only used for the stack lookup, so they are ignored with --git-bucket-name.
 """
 import argparse
 import os
@@ -23,6 +26,7 @@ from pathlib import Path
 
 REMOTE = 's3'
 OUTPUT_KEY = 'GitBucketName'
+BUCKET_NAME = re.compile(r'^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$')  # S3 bucket naming rules
 REPO_NAME = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._-]*$')  # the dev box accepts only plain folder names
 
 
@@ -87,6 +91,8 @@ def init_repo(folder, assume_yes):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split('\n')[0])
+    parser.add_argument('--git-bucket-name', default=None, metavar='NAME',
+                        help='S3 bucket to push to. Without it, the name is read from the launcher stack outputs')
     parser.add_argument('--stack-name', default='dev-box-launcher')
     parser.add_argument('--region', default=os.environ.get('AWS_REGION') or 'us-west-2')
     parser.add_argument('--profile', default=None, help='AWS profile for the CloudFormation lookup and the push')
@@ -94,14 +100,20 @@ def main():
     args = parser.parse_args()
 
     script_dir = Path(__file__).resolve().parent
-    for tool in ('git', 'aws'):
+    tools = ['git'] if args.git_bucket_name else ['git', 'aws']   # the AWS CLI is only for the stack lookup
+    for tool in tools:
         if not shutil.which(tool):
             fail(f'`{tool}` is not installed or not on PATH.')
     if not shutil.which('git-remote-s3'):
         fail('git-remote-s3 is not installed, so git cannot talk to s3:// remotes. '
              'Install it with: pip install git-remote-s3')
 
-    bucket = find_git_bucket(args.stack_name, args.region, args.profile)
+    if args.git_bucket_name:
+        bucket = args.git_bucket_name.strip()
+        if not BUCKET_NAME.match(bucket):
+            fail(f'"{bucket}" is not a valid S3 bucket name (3 to 63 lowercase letters, digits, "." and "-").')
+    else:
+        bucket = find_git_bucket(args.stack_name, args.region, args.profile)
 
     inside = git(['rev-parse', '--show-toplevel'], script_dir, check=False)
     root = Path(inside.stdout.strip()) if inside.returncode == 0 else init_repo(script_dir, args.yes)

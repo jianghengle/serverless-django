@@ -55,9 +55,11 @@ class UserModel(Model):
     
     def update_token_used_at(self):
         timestamp = int(time.time())
+        updates = {'tokenUsedAt': timestamp, 'updatedAt': timestamp}
         table = dynamo_service.get_table(UserModel.TableName)
-        dynamo_service.update_item(table, 'id', self.id, {'tokenUsedAt': timestamp})
+        dynamo_service.update_item(table, 'id', self.id, updates)
         self.tokenUsedAt = self.data['tokenUsedAt'] = timestamp
+        self.updatedAt = self.data['updatedAt'] = timestamp
 
     @staticmethod
     def auth_user(email, password):

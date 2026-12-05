@@ -1,6 +1,7 @@
 import Vue from 'vue'
 import VueRouter from 'vue-router'
 import MyHome from '../views/MyHome.vue'
+import Subscription from '../views/Subscription.vue'
 import MyAdmin from '../components/admin/MyAdmin.vue'
 import AdminTable from '../components/admin/AdminTable.vue'
 import AdminTableItem from '../components/admin/AdminTableItem.vue'
@@ -18,6 +19,11 @@ const router = new VueRouter({
       path: '/',
       name: 'MyHome',
       component: MyHome
+    },
+    {
+      path: '/subscription/:subscriptionId',
+      name: 'Subscription',
+      component: Subscription
     },
     {
       path: '/admin',

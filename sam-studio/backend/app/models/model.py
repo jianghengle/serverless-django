@@ -17,6 +17,34 @@ class Model:
             self.data[field_name] = value
             setattr(self, field_name, value)
 
+    def get_data(self):
+        self.data = {}
+        for field in self.Fields:
+            field_name = field[0]
+            value = getattr(self, field_name)
+            self.data[field_name] = value
+        return self.data
+
+    def save(self):
+        if self.id:
+            diff = self.get_diff()
+            if len(diff):
+                model = self.update(self.id, diff)
+                self.set_data(model.data)
+        else:
+            model = self.create(self.get_data())
+            self.set_data(model.data)
+
+    def get_diff(self):
+        old_data = {**self.data}
+        new_data = self.get_data()
+        diff = {}
+        for f in self.Fields[1:]:
+            k = f[0]
+            if old_data[k] != new_data[k]:
+                diff[k] = new_data[k]
+        return diff
+
     @classmethod
     def get(cls, key_value):
         table = dynamo_service.get_table(cls.TableName)
