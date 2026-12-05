@@ -1,5 +1,7 @@
+import time
 import boto3
 from boto3.dynamodb.conditions import Key
+from botocore.exceptions import ClientError
 
 context_cache = {}
 
@@ -89,6 +91,47 @@ def increment_attr(table, key_name, key_value, attr):
     )
     return response['Attributes'][attr]
 
+def append_list_attr(table, key_name, key_value, attr, item):
+    """Atomically append item to the list attribute and return the updated list.
+
+    If the attribute is missing or null, it is set to [item]. If it exists
+    but is not a list, a TypeError is raised.
+    """
+    key = {key_name: key_value}
+    names = {'#a': attr}
+
+    # Missing or list: append (creating the list when missing).
+    try:
+        response = table.update_item(
+            Key=key,
+            ExpressionAttributeNames=names,
+            ExpressionAttributeValues={':item': [item], ':empty': [], ':list': 'L'},
+            UpdateExpression='SET #a = list_append(if_not_exists(#a, :empty), :item)',
+            ConditionExpression='attribute_not_exists(#a) OR attribute_type(#a, :list)',
+            ReturnValues='UPDATED_NEW'
+        )
+        return response['Attributes'][attr]
+    except ClientError as e:
+        if e.response['Error']['Code'] != 'ConditionalCheckFailedException':
+            raise
+
+    # Attribute exists and is not a list: null is replaced, anything else is an error.
+    try:
+        response = table.update_item(
+            Key=key,
+            ExpressionAttributeNames=names,
+            ExpressionAttributeValues={':new': [item], ':null': 'NULL'},
+            UpdateExpression='SET #a = :new',
+            ConditionExpression='attribute_type(#a, :null)',
+            ReturnValues='UPDATED_NEW'
+        )
+        return response['Attributes'][attr]
+    except ClientError as e:
+        if e.response['Error']['Code'] != 'ConditionalCheckFailedException':
+            raise
+
+    raise TypeError("Attribute '" + attr + "' exists but is not a list")
+
 def create_item(table, item, key_name):
     table.put_item(Item=item, ConditionExpression='attribute_not_exists(' + key_name + ')')
 
@@ -122,3 +165,38 @@ def scan(table, limit=None, start_key=None):
         'items': resp.get('Items', []),
         'lastKey': resp.get('LastEvaluatedKey'),
     }
+
+def batch_get_items(table_name, keys, role=None, region='us-west-2'):
+    """Fetch many items by primary key and return them as a list.
+
+    keys is a list of key dicts, e.g. [{'id': 'a'}, {'id': 'b'}]. Duplicate keys
+    are fetched once. Missing items are skipped and the result order is not
+    guaranteed to match the order of keys.
+    """
+    resource = get_resource(role, region)
+
+    unique_keys = []
+    seen = set()
+    for key in keys:
+        marker = tuple(sorted(key.items()))
+        if marker not in seen:
+            seen.add(marker)
+            unique_keys.append(key)
+
+    items = []
+    # BatchGetItem accepts at most 100 keys per request.
+    for i in range(0, len(unique_keys), 100):
+        request = {table_name: {'Keys': unique_keys[i:i + 100]}}
+        delay = 0.05
+        for attempt in range(8):
+            response = resource.batch_get_item(RequestItems=request)
+            items.extend(response.get('Responses', {}).get(table_name, []))
+            request = response.get('UnprocessedKeys')
+            if not request:
+                break
+            # Throttled or response too large: retry the leftover keys with backoff.
+            time.sleep(delay)
+            delay *= 2
+        else:
+            raise RuntimeError('batch_get_items: unprocessed keys remain after retries')
+    return items

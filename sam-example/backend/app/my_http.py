@@ -36,49 +36,6 @@ def MyResp(data=None, code=200):
         },
     }
 
-class MyRouter:
-    def __init__(self, path_handlers):
-        self.path_handlers = path_handlers
-
-    def add_handlers(self, handlers):
-        self.path_handlers.extend(handlers)
-
-    def route(self, req):
-        req_method = req.method
-        if req_method == 'OPTIONS':
-            return MyResp()
-
-        req_path_parts = self.split_path(req.path)
-        for (method, path, handler) in self.path_handlers:
-            if req_method != method:
-                continue
-            (match, params) = self.path_match(req_path_parts, self.split_path(path))
-            if match:
-                return MyResp(handler(req, *params))
-        raise MyError('Did not find the handler for path ' + req.path, 404)
-
-    def path_match(self, req_path_parts, handler_path_parts):
-        params = []
-        if len(req_path_parts) != len(handler_path_parts):
-            return (False, None)
-        for i in range(len(req_path_parts)):
-            req_path_part = req_path_parts[i]
-            handler_path_part = handler_path_parts[i]
-            if handler_path_part.startswith(':'):
-                params.append(req_path_part)
-            elif handler_path_part != req_path_part:
-                return (False, None)
-        return (True, tuple(params))
-
-    def split_path(self, path):
-        parts = []
-        for s in path.split('/'):
-            part = s.strip()
-            if part:
-                parts.append(part)
-        return parts
-
-
 def check_groups(user, groups):
     if not user:
         raise MyError('Cannot find user!', 403)

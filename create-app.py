@@ -134,7 +134,7 @@ def customize(root, name, region):
                  f"TableName = '{app}-users'", expected=1)
     # 9. DynamoDB region
     replace_text(root, 'backend/app/services/dynamo_service.py', f"region='{DEFAULT_REGION}'",
-                 f"region='{region}'", expected=3)
+                 f"region='{region}'", expected=4)
     # 10. admin controller
     controller = 'backend/app/controllers/admin_controller.py'
     replace_line(root, controller, r'^STACK_NAME = .*$', f"STACK_NAME = '{app}'")
