@@ -342,7 +342,7 @@ export default {
     launchApp (sub) {
       var message = {subscriptionId: sub.id}
       this.launching = true
-      this.$http.post(this.server + '/api/subscription/create-subscription-instance', message).then(resp => {
+      this.$http.post(this.server + '/api/subscription/create-subscription-app', message).then(resp => {
         this.subMapMap[sub.id] = resp.body
         sub.appId = resp.body.id
         this.refreshApp(sub.id)
@@ -352,7 +352,7 @@ export default {
         this.launching = false
       })
     },
-    refreshInstance (subId) {
+    refreshApp (subId) {
       if (this.interval) {
         return
       }
@@ -388,7 +388,7 @@ export default {
           this.subAppMap = subAppMap
           this.subscriptions = subscriptions
           for (var sub of subscriptions) {
-            if (sub.instanceId) {
+            if (sub.appId) {
               let subId = sub.id
               this.getSubscriptionApp(subId)
             }

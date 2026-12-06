@@ -10,6 +10,9 @@ export default defineConfig(({ mode }) => {
   return {
   // Behind an HTTPS reverse proxy (e.g. Caddy), the HMR socket must use wss on port 443.
   server: env.VITE_HMR_WSS ? { hmr: { protocol: 'wss', clientPort: 443 } } : {},
+  // True only when this is built (or served) where STUDIO_APP is set, which is a studio dev box. Only the
+  // boolean reaches the browser, never the app's id. Read it as __STUDIO_APP__ (see store/modules/config.js).
+  define: { __STUDIO_APP__: JSON.stringify(Boolean(process.env.STUDIO_APP)) },
   plugins: [
     vue2(),
     legacy({

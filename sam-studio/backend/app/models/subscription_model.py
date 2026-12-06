@@ -4,7 +4,7 @@ from .model import Model
 from datetime import datetime
 from dateutil.relativedelta import relativedelta
 
-SUB_STATUSES = ['Not started', 'Active']
+SUB_STATUSES = ['Not started', 'Active', 'Expired']
 
 def add_days_time(start_time, days):
     date = datetime.fromtimestamp(start_time)
@@ -35,6 +35,16 @@ class SubscriptionModel(Model):
         ('updatedAt', 'timestamp', 'auto-update'),
     ]
 
+    def is_expired(self):
+        if self.status == 'Expired':
+            return True
+        timestamp = int(time.time())
+        if self.endTime and self.endTime < timestamp:
+            self.status = 'Expired'
+            self.save()
+            return True
+        return False
+
     def add_months(self, months):
         timestamp = int(time.time())
         updates = {}
@@ -52,7 +62,13 @@ class SubscriptionModel(Model):
     @classmethod
     def get_user_subscriptions(cls, user_id):
         result = SubscriptionModel.query('userIdGSI', user_id)
-        return result['items']
+        subs = result['items']
+        timestamp = int(time.time())
+        for s in subs:
+            if s.status == 'Active' and s.endTime and s.endTime < timestamp:
+                s.status = 'Expired'
+                s.save()
+        return subs
 
     @classmethod
     def create_new(cls, user_id):

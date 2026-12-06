@@ -10,7 +10,7 @@ Usage:
     python create_admin.py --email admin@example.com --username admin --profile my-profile
 
 The password is prompted interactively (not passed on the command line) so it
-doesn't end up in shell history. Set CS_ADMIN_PASSWORD to run non-interactively.
+doesn't end up in shell history. Set INIT_PASSWORD to run non-interactively.
 """
 import argparse
 import getpass
@@ -46,7 +46,7 @@ def parse_args():
 
 
 def read_password():
-    password = os.environ.get('CS_ADMIN_PASSWORD')
+    password = os.environ.get('INIT_PASSWORD')
     if password is None:
         password = getpass.getpass('Admin password: ')
         if password != getpass.getpass('Confirm password: '):

@@ -6,15 +6,18 @@
 2. If this script lives in a git repo, uses that repo (its root folder name is the repo name).
    Otherwise it creates a repo in this folder (branch `main`, first commit "init repo").
 3. Adds (or updates) a remote called `s3` pointing at s3://<git-bucket>/<repo-name> and pushes.
+   With --zip the remote uses s3+zip:// instead, and every push also uploads a repo.zip archive next to
+   the usual bundle (useful as an AWS CodePipeline S3 source; the dev box does not need it).
 
-The dev box clones from that same URL (git clone s3://<git-bucket>/<repo-name>).
+The dev box clones from the same location (git clone s3://<git-bucket>/<repo-name>).
 
 Needs: git, git-remote-s3 (pip install git-remote-s3) and AWS credentials with access to the bucket.
 The AWS CLI is only needed when the bucket name is looked up from the launcher stack.
 
-Usage: ./git-push-s3.py [--git-bucket-name NAME] [--stack-name NAME] [--region REGION]
+Usage: ./git-push-s3.py [--git-bucket-name NAME] [--zip] [--stack-name NAME] [--region REGION]
                         [--profile PROFILE] [--yes]
   --stack-name and --region are only used for the stack lookup, so they are ignored with --git-bucket-name.
+  Without --zip, an `s3` remote that was set up with --zip is changed back to s3://.
 """
 import argparse
 import os
@@ -93,6 +96,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__.split('\n')[0])
     parser.add_argument('--git-bucket-name', default=None, metavar='NAME',
                         help='S3 bucket to push to. Without it, the name is read from the launcher stack outputs')
+    parser.add_argument('--zip', action='store_true',
+                        help='use an s3+zip:// remote, so each push also uploads a repo.zip archive')
     parser.add_argument('--stack-name', default='dev-box-launcher')
     parser.add_argument('--region', default=os.environ.get('AWS_REGION') or 'us-west-2')
     parser.add_argument('--profile', default=None, help='AWS profile for the CloudFormation lookup and the push')
@@ -104,8 +109,10 @@ def main():
     for tool in tools:
         if not shutil.which(tool):
             fail(f'`{tool}` is not installed or not on PATH.')
-    if not shutil.which('git-remote-s3'):
-        fail('git-remote-s3 is not installed, so git cannot talk to s3:// remotes. '
+    scheme = 's3+zip' if args.zip else 's3'
+    helper = f'git-remote-{scheme}'   # git runs the program named after the URL scheme
+    if not shutil.which(helper):
+        fail(f'{helper} is not installed, so git cannot talk to {scheme}:// remotes. '
              'Install it with: pip install git-remote-s3')
 
     if args.git_bucket_name:
@@ -122,7 +129,7 @@ def main():
     if not REPO_NAME.match(repo_name):
         fail(f'The folder name "{repo_name}" has characters the dev box does not accept '
              f'(use letters, digits, ".", "_" and "-").')
-    url = f's3://{bucket}/{repo_name}'
+    url = f'{scheme}://{bucket}/{repo_name}'
 
     branch = git(['rev-parse', '--abbrev-ref', 'HEAD'], root, check=False).stdout.strip()
     if not branch or branch == 'HEAD':

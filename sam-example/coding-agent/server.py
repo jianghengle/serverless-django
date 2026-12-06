@@ -468,6 +468,13 @@ def get_session(key):
 
 
 # ─── Agent loop ───────────────────────────────────────────────────────────────
+def log_activity(what):
+    """Write one journal line per real interaction. The dev box server reports the newest journal
+    timestamp of this service as the box's last activity, so only real use is logged here: the
+    WebSocket keepalive pings of the websockets library are not, and do not count."""
+    print(f"activity: {what}", flush=True)
+
+
 def converse(messages):
     return bedrock.converse(
         modelId=MODEL_ID,
@@ -497,6 +504,7 @@ async def run_agent(session, user_text):
         results = []
         for tu in tool_uses:
             await session.emit({"type": "tool_call", "name": tu["name"], "status": "calling"})
+            log_activity(f"tool {tu['name']}")
             text, is_error = await run_tool(tu["name"], tu["input"])
             await session.emit({"type": "tool_call", "name": tu["name"], "status": "done"})
             tool_calls.append({"name": tu["name"], "status": "done"})
@@ -510,6 +518,7 @@ async def run_agent(session, user_text):
         messages.append({"role": "assistant", "content": [{"text": final}]})
 
     session.display.append({"role": "assistant", "text": final, "toolCalls": tool_calls})
+    log_activity("assistant_message")
     await session.emit({"type": "assistant_message", "message": final})
 
 
@@ -729,6 +738,7 @@ async def handler(ws):
     session = get_session(user_key)
     session.ws = ws  # a newer connection takes over event delivery from an older one
     await ws.send(json.dumps({"type": "auth_ok"}))
+    log_activity("connected")
     await ws.send(json.dumps({"type": "history", "busy": session.busy,
                               "messages": session.display[-HISTORY_SENT:]}))
     await push_git_status(session)
@@ -745,6 +755,7 @@ async def handler(ws):
                     await session.emit({"type": "error", "message": "Still working on the previous request"})
                     continue
                 session.busy = True
+                log_activity("commit_deploy")
                 session.display.append({"role": "user", "text": "Commit & Deploy"})
                 session.save()
                 session.task = asyncio.create_task(run_deploy(session))
@@ -756,6 +767,7 @@ async def handler(ws):
                 await session.emit({"type": "error", "message": "Still working on the previous request"})
                 continue
             session.busy = True
+            log_activity("user_message")
             session.display.append({"role": "user", "text": text})
             session.save()
             # Run as its own task so a disconnect doesn't cancel an in-flight turn.

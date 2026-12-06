@@ -38,7 +38,7 @@
                 <router-link :to="'/admin/ai-agent'" class="navbar-item">
                   <span>AI Agent</span>
                 </router-link>
-                <router-link :to="'/admin/dev-box'" class="navbar-item" v-if="!isDev">
+                <router-link :to="'/admin/dev-box'" class="navbar-item" v-if="!isDev && !isStudioApp">
                   <span>Dev Box</span>
                 </router-link>
                 <a class="navbar-item" @click="toggleAiCoding" v-if="isDev">
@@ -95,6 +95,9 @@ export default {
     },
     isDev () {
       return this.$store.state.config.isDev
+    },
+    isStudioApp () {
+      return this.$store.state.config.isStudioApp
     },
   },
   methods: {

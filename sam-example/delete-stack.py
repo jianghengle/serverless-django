@@ -5,13 +5,17 @@
 frontend files, so this script:
 
 1. finds the bucket in the stack's FrontendBucketName output,
-2. empties it, and
-3. runs `sam delete` to delete the stack (and SAM's uploaded deployment files).
+2. empties it,
+3. runs `sam delete` to delete the stack (and SAM's uploaded deployment files), and
+4. if this folder is a git repository with an S3 remote (s3:// or s3+zip://), deletes that repo from the
+   S3 bucket (everything under s3://<bucket>/<repo>/), but only after the stack was deleted. Your local
+   repository is not touched. An app that lives inside a larger git repository is left alone.
 
 The stack name and region come from samconfig.toml in this folder, and can be overridden.
 Deleting the stack is permanent: it also deletes the app's DynamoDB tables and all their data.
 
-Needs: the AWS CLI and the SAM CLI, with credentials for the account the app is deployed in.
+Needs: the AWS CLI and the SAM CLI, with credentials for the account the app is deployed in
+(and for the account of the S3 git bucket, if it is another one: use --profile).
 
 Usage: ./delete-stack.py [--stack-name NAME] [--region REGION] [--profile PROFILE] [--yes]
 """
@@ -54,6 +58,59 @@ def read_samconfig(folder):
         if match:
             found[key] = match.group(1)
     return found
+
+
+# s3://[profile@]bucket/prefix and s3+zip://... : the remote URLs git-remote-s3 understands
+S3_REMOTE = re.compile(r'^s3(?:\+zip)?://(?:(?P<profile>[^@/]+)@)?(?P<bucket>[a-z0-9][a-z0-9.-]{1,61}[a-z0-9])'
+                       r'(?:/(?P<prefix>.*))?$')
+PREFIX_RE = re.compile(r'^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$')
+
+
+def git_out(args, cwd):
+    result = subprocess.run(['git', *args], cwd=cwd, capture_output=True, text=True)
+    return result.returncode, result.stdout.strip()
+
+
+def find_s3_repos(folder):
+    """The S3 repos this folder's git remotes point at: ([{bucket, prefix, profile}], note or None).
+
+    Only when this folder is itself the root of its git repository. An app inside a bigger repo (such as
+    sam-example inside serverless-django) shares that repo's remote with other things, so it is skipped."""
+    if not shutil.which('git'):
+        return [], None
+    code, top = git_out(['rev-parse', '--show-toplevel'], folder)
+    if code != 0:
+        return [], None
+    code, out = git_out(['config', '--get-regexp', r'^remote\..*\.(url|pushurl)$'], folder)
+    urls = [line.split(None, 1)[1] for line in out.splitlines() if ' ' in line] if code == 0 else []
+    repos, skipped = {}, []
+    for url in dict.fromkeys(urls):
+        match = S3_REMOTE.match(url)
+        if not match:
+            continue
+        prefix = (match.group('prefix') or '').strip('/')
+        if not PREFIX_RE.match(prefix) or any(part in ('.', '..') for part in prefix.split('/')):
+            skipped.append(url)   # a bucket root or an odd path: too broad to delete safely
+            continue
+        repos[(match.group('bucket'), prefix)] = match.group('profile')
+    if not repos and not skipped:
+        return [], None
+    if Path(top).resolve() != folder:
+        return [], f'This app is inside a larger git repository ({top}); its S3 remote is left alone.'
+    note = ('Not deleting these S3 remotes (no repository folder in the path): ' + ', '.join(skipped)
+            if skipped else None)
+    return [{'bucket': b, 'prefix': p, 'profile': prof} for (b, p), prof in repos.items()], note
+
+
+def count_objects(aws, bucket, prefix):
+    """How many files are under s3://bucket/prefix/ (the trailing slash keeps `repo` from matching `repo-2`)."""
+    result = aws.run(['s3', 'ls', f's3://{bucket}/{prefix}/', '--recursive', '--summarize'], check=False)
+    match = re.search(r'Total Objects:\s*(\d+)', result.stdout)
+    if match:
+        return int(match.group(1))
+    if result.returncode in (0, 1) and not result.stderr.strip():   # `aws s3 ls` exits 1 when nothing matches
+        return 0
+    fail(f'Could not list s3://{bucket}/{prefix}/:\n{result.stderr.strip()}')
 
 
 class Aws:
@@ -100,14 +157,26 @@ def main():
     if bucket and not BUCKET_RE.match(bucket):
         fail(f'The {OUTPUT_KEY} output "{bucket}" is not a valid bucket name; refusing to continue.')
 
+    repos, repo_note = find_s3_repos(script_dir)
+    s3_repos = []   # (repo, aws client for its account, number of files in it)
+    for repo in repos:
+        repo_aws = Aws(args.region, args.profile or repo['profile'])
+        s3_repos.append((repo, repo_aws, count_objects(repo_aws, repo['bucket'], repo['prefix'])))
+
     print(f'Account:  {account}')
     print(f'Region:   {args.region}')
     print(f'Stack:    {args.stack_name}  ({status})')
     print(f'Bucket:   {bucket or "(none found in the stack outputs)"}')
+    for repo, _, count in s3_repos:
+        print(f"S3 repo:  s3://{repo['bucket']}/{repo['prefix']}/  ({count} files)")
+    if repo_note:
+        print(f'Note:     {repo_note}')
     print()
     print('This permanently deletes the stack and everything in it: the frontend files, the API,')
     print('the DynamoDB tables and ALL the data in them. A dev box for this app, if you launched one,')
     print('is not part of this stack; terminate it from the Dev Box page first.')
+    if s3_repos:
+        print('The S3 repo listed above is deleted too, after the stack. Your local git repository stays.')
     if not args.yes:
         answer = input(f'\nType the stack name ({args.stack_name}) to continue: ').strip()
         if answer != args.stack_name:
@@ -140,6 +209,17 @@ def main():
     if code != 0:
         fail('`sam delete` failed. The bucket is already empty, so you can run this script again.')
     print(f'\nDeleted {args.stack_name}.')
+
+    # 4. Delete the repo from S3, last, so nothing irreversible happens before the stack is gone.
+    for repo, repo_aws, count in s3_repos:
+        uri = f"s3://{repo['bucket']}/{repo['prefix']}/"
+        print(f'\nDeleting the S3 repo {uri} ...')
+        result = repo_aws.run(['s3', 'rm', uri, '--recursive', '--only-show-errors'], check=False)
+        if result.returncode != 0:
+            fail(f'The stack is deleted, but the S3 repo could not be removed:\n{result.stderr.strip()}')
+        if count_objects(repo_aws, repo['bucket'], repo['prefix']):
+            fail(f'The stack is deleted, but files remain under {uri} (is versioning on?)')
+        print('Deleted.')
 
 
 if __name__ == '__main__':
